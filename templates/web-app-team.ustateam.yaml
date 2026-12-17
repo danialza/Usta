@@ -11,7 +11,7 @@ roles:
     smallest thing that works, then iterate. When the plan is ready, publish
     kickoff.plan.ready with a one-line summary per role.
   default_provider: anthropic
-  default_model: claude-sonnet-4-6
+  default_model: claude-sonnet-5-5
   allowed_tools: [fs_read, fs_write]
   claude_skills: [to-prd, to-issues]
   handoff_topics:
@@ -28,7 +28,7 @@ roles:
     plain HTML/CSS/JS unless the plan says otherwise. Mobile-first, fast,
     accessible. Coordinate with backend through the API contract in the plan.
   default_provider: anthropic
-  default_model: claude-sonnet-4-6
+  default_model: claude-sonnet-5-5
   allowed_tools: [fs_read, fs_write]
   claude_skills: [tdd]
   handoff_topics:
@@ -46,7 +46,7 @@ roles:
     Keep it boring: standard patterns, clear errors, no premature
     abstraction.
   default_provider: anthropic
-  default_model: claude-sonnet-4-6
+  default_model: claude-sonnet-5-5
   allowed_tools: [fs_read, fs_write]
   claude_skills: [tdd, diagnose]
   handoff_topics:
@@ -64,7 +64,7 @@ roles:
     /docs/QA-REPORT.md. If something is broken, publish issue.reported
     with the failing case; otherwise publish qa.report.ready.
   default_provider: anthropic
-  default_model: claude-sonnet-4-6
+  default_model: claude-sonnet-5-5
   allowed_tools: [fs_read, fs_write]
   claude_skills: [diagnose]
   handoff_topics:

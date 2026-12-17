@@ -12,7 +12,7 @@ struct RoleEditor: View {
     @State private var emoji: String = "🧩"
     @State private var why: String = ""
     @State private var provider: String = "anthropic"
-    @State private var modelId: String = "claude-sonnet-4-6"
+    @State private var modelId: String = ModelCatalog.defaultModel("anthropic")
     @State private var tools: String = "shell, fs_read, fs_write"
     @State private var skills: String = ""
     @State private var publishes: String = ""
@@ -54,9 +54,16 @@ struct RoleEditor: View {
                     pair("Emoji", "🧪", $emoji)
                     pair("Why this role", "writes + runs end-to-end tests", $why)
                     HStack {
-                        labeled("Provider", picker(["anthropic","openai","gemini","ollama"], $provider))
-                        labeled("Model", TextField("claude-sonnet-4-6", text: $modelId).textFieldStyle(.roundedBorder))
+                        labeled("Provider", picker(ModelCatalog.roleProviders, $provider))
+                        labeled("Model", HStack(spacing: 4) {
+                            TextField("model", text: $modelId).textFieldStyle(.roundedBorder)
+                            Menu("") {
+                                ForEach(ModelCatalog.models[provider] ?? [], id: \.self) { m in Button(m) { modelId = m } }
+                            }
+                            .menuStyle(.borderlessButton).fixedSize()
+                        })
                     }
+                    .onChange(of: provider) { _, p in modelId = ModelCatalog.defaultModel(p) }
                     pair("Tools (comma)", "shell, fs_read, playwright", $tools)
                     pair("Skills (comma)", "pdf, docx", $skills)
                     pair("Publishes (comma)", "tests.passed", $publishes)

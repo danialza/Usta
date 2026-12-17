@@ -412,8 +412,8 @@ message SearchResults { repeated SearchHit items = 1; }
 
 message AnalyzeRequest {
   string workspace_id = 1;
-  string provider     = 2; // default "anthropic"
-  string model        = 3; // default "claude-sonnet-4-6"
+  string provider     = 2; // empty = whoever is at hand: an API key, or the user's Claude Code
+  string model        = 3; // empty = one that suits the job
 }
 
 message StackTag {
@@ -473,8 +473,8 @@ message RoleList { repeated Role items = 1; }
 
 message ApplyTeamRequest {
   string workspace_id = 1;
-  string provider     = 2; // default "anthropic"
-  string model        = 3; // default "claude-sonnet-4-6"
+  string provider     = 2; // empty = whoever is at hand: an API key, or the user's Claude Code
+  string model        = 3; // empty = one that suits the job
 }
 
 message ApplyTeamResponse {
@@ -537,8 +537,8 @@ message ToolList { repeated Tool items = 1; }
 
 message ProposeProjectRequest {
   string idea     = 1;
-  string provider = 2; // default "anthropic"
-  string model    = 3; // default "claude-sonnet-4-6"
+  string provider = 2; // empty = whoever is at hand: an API key, or the user's Claude Code
+  string model    = 3; // empty = one that suits the job
   // Optional reference material the user dropped in (mockups, specs, clips).
   repeated Attachment attachments = 4;
 }
@@ -586,8 +586,7 @@ message ScaffoldProjectRequest {
   // Original free-text idea + any grill Q&A. Written as the first
   // feature.requested event so PM auto-orchestrates initial kickoffs.
   string idea              = 3;
-  // Optional provider/model for the auto-orchestration call. Defaults to
-  // anthropic + claude-haiku-4-5.
+  // Optional provider/model for the auto-orchestration call.
   string provider          = 4;
   string model             = 5;
   // Re-sent from the describe step so the files land inside the freshly

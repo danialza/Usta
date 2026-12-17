@@ -3,7 +3,7 @@
 
 pub mod summary;
 
-use usta_providers::{ChatDelta, ChatMessage, ChatRequest, ContentPart, DynProvider};
+use usta_providers::{models, ChatDelta, ChatMessage, ChatRequest, ContentPart, DynProvider};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -90,7 +90,7 @@ pub struct ProjectProposal {
     pub first_steps: String,
 }
 
-pub const PM_NEW_PROJECT_PROMPT: &str = r#"You are the PM agent inside Usta, a multi-agent IDE.
+const PM_NEW_PROJECT_PROMPT: &str = r#"You are the PM agent inside Usta, a multi-agent IDE.
 The user has described a NEW project they want to build (no code yet).
 Your job: turn the idea into a concrete project proposal — a name, a stack, and a small team of AI engineer specialists who will collaborate on it.
 
@@ -113,7 +113,7 @@ Reply ONLY with a single fenced JSON block. The JSON must match this schema:
       "emoji": "🎨",
       "why": "owns the user-facing surface",
       "recommended_provider": "anthropic",
-      "recommended_model": "claude-sonnet-4-6",
+      "recommended_model": "{SONNET}",
       "tools": ["shell", "fs_read", "fs_write", "npm", "playwright"],
       "claude_skills": ["docx", "pdf"],
       "publishes": ["ui.component.added"],
@@ -158,8 +158,8 @@ Rules:
 - `name` is short kebab-case, unique.
 - `project_slug` is kebab-case and filesystem-safe.
 - emoji is a single grapheme.
-- recommended_model is a real id (claude-opus-4-7, claude-sonnet-4-6,
-  claude-haiku-4-5-20251001, qwen3-coder, llama3.2). Use opus only for the
+- recommended_model is a real id ({OPUS}, {SONNET},
+  {HAIKU}, qwen3-coder, llama3.2). Use opus only for the
   roles that need deep reasoning (security, dba, ml, product-manager); the
   rest sonnet/haiku.
 - recommended_provider is "anthropic" or "ollama".
@@ -197,7 +197,14 @@ Rules:
 - output nothing outside the fenced JSON block.
 "#;
 
-pub const PM_SYSTEM_PROMPT: &str = r#"You are the PM agent inside Usta, a multi-agent IDE.
+/// A prompt with the current model ids filled in.
+fn with_models(prompt: &str) -> String {
+    let offered = models::offered("anthropic");
+    let id = |family: &str| offered.iter().find(|m| m.contains(family)).cloned().unwrap_or_default();
+    prompt.replace("{OPUS}", &id("opus")).replace("{SONNET}", &id("sonnet")).replace("{HAIKU}", &id("haiku"))
+}
+
+const PM_SYSTEM_PROMPT: &str = r#"You are the PM agent inside Usta, a multi-agent IDE.
 Your job: given a snapshot of an EXISTING codebase (file tree + key config files + README), identify the tech stack and propose a real team of AI engineer specialists to work on this project.
 
 Each role you propose becomes an actual agent in the IDE — write its `system_prompt`, list the Claude skills it should preload, declare event topics it publishes/subscribes for handoff, and write a concrete `kickoff` first-task message.
@@ -216,7 +223,7 @@ Reply ONLY with a single fenced JSON block. The JSON must match this schema:
       "emoji": "🎨",
       "why": "owns the user-facing surface",
       "recommended_provider": "anthropic",
-      "recommended_model": "claude-haiku-4-5-20251001",
+      "recommended_model": "{SONNET}",
       "tools": ["shell", "fs_read", "fs_write", "npm", "playwright"],
       "claude_skills": ["docx"],
       "publishes": ["ui.component.added", "ui.page.created"],
@@ -248,9 +255,10 @@ Rules:
   NOT publish any topic X subscribes to.
 - `name` is short kebab-case, unique within team.
 - emoji is a single grapheme.
-- recommended_model is a REAL id. Valid: claude-haiku-4-5-20251001,
-  claude-opus-4-7, qwen3-coder, llama3.2, qwen2.5-coder:1.5b. Use
-  claude-haiku-4-5-20251001 as the default for engineering roles.
+- recommended_model is a REAL id. Valid: {SONNET},
+  {OPUS}, {HAIKU}, qwen3-coder, llama3.2,
+  qwen2.5-coder:1.5b. Use {SONNET} as the default for
+  engineering roles.
 - recommended_provider is "anthropic", "gemini", or "ollama".
 - `system_prompt` is 8–20 sentences, project-specific, names real folders
   the role owns, lists what they DO vs DEFER to @other-roles. End with
@@ -304,7 +312,7 @@ impl Pm {
         parts.extend(extra_parts);
         let req = ChatRequest {
             model: self.model.clone(),
-            system: Some(PM_NEW_PROJECT_PROMPT.into()),
+            system: Some(with_models(PM_NEW_PROJECT_PROMPT)),
             max_tokens: Some(16384),
             messages: vec![ChatMessage { role: "user".into(), parts }],
         };
@@ -402,7 +410,7 @@ Rules:
         );
         let req = ChatRequest {
             model: self.model.clone(),
-            system: Some(PM_NEW_PROJECT_PROMPT.into()),
+            system: Some(with_models(PM_NEW_PROJECT_PROMPT)),
             max_tokens: Some(16384),
             messages: vec![ChatMessage::text("user", user_msg)],
         };
@@ -435,7 +443,7 @@ Rules:
 
         let req = ChatRequest {
             model: self.model.clone(),
-            system: Some(PM_SYSTEM_PROMPT.into()),
+            system: Some(with_models(PM_SYSTEM_PROMPT)),
             max_tokens: Some(16384),
             messages: vec![ChatMessage::text("user", user_msg)],
         };
@@ -782,6 +790,15 @@ fn extract_json(s: &str) -> Option<&str> {
 #[cfg(test)]
 mod graph_tests {
     use super::*;
+
+    #[test]
+    fn prompts_name_current_models() {
+        for p in [PM_NEW_PROJECT_PROMPT, PM_SYSTEM_PROMPT] {
+            let p = with_models(p);
+            for m in ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] { assert!(p.contains(m)); }
+            assert!(!p.contains("{OPUS}") && !p.contains("{SONNET}") && !p.contains("{HAIKU}"));
+        }
+    }
 
     fn role(name: &str, pubs: &[&str], subs: &[&str]) -> ProposedRole {
         ProposedRole {

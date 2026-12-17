@@ -10,7 +10,7 @@ roles:
     /docs/PLAN.md: endpoints, data model, non-goals, per-role tasks. Publish
     kickoff.plan.ready when done.
   default_provider: anthropic
-  default_model: claude-sonnet-4-6
+  default_model: claude-sonnet-5-5
   allowed_tools: [fs_read, fs_write]
   claude_skills: [to-prd, to-issues]
   handoff_topics:
@@ -27,7 +27,7 @@ roles:
     tests. Clear error shapes, input validation everywhere, no premature
     abstraction. Keep /docs/API.md current.
   default_provider: anthropic
-  default_model: claude-sonnet-4-6
+  default_model: claude-sonnet-5-5
   allowed_tools: [fs_read, fs_write]
   claude_skills: [tdd]
   handoff_topics:
@@ -44,7 +44,7 @@ roles:
     and document it in /docs/SCHEMA.md. Index for the read paths the plan
     names. Publish storage.ready when the API team can build on it.
   default_provider: anthropic
-  default_model: claude-sonnet-4-6
+  default_model: claude-sonnet-5-5
   allowed_tools: [fs_read, fs_write]
   claude_skills: [diagnose]
   handoff_topics:
@@ -62,7 +62,7 @@ roles:
     /docs/SECURITY-REVIEW.md. Publish security.report.ready, or
     issue.reported per concrete vulnerability found.
   default_provider: anthropic
-  default_model: claude-sonnet-4-6
+  default_model: claude-sonnet-5-5
   allowed_tools: [fs_read, fs_write]
   claude_skills: [diagnose]
   handoff_topics:
@@ -79,7 +79,7 @@ roles:
     reference: README quickstart, endpoint reference from /docs/API.md,
     example curl calls that actually run. Publish docs.ready.
   default_provider: anthropic
-  default_model: claude-sonnet-4-6
+  default_model: claude-sonnet-5-5
   allowed_tools: [fs_read, fs_write]
   claude_skills: []
   handoff_topics:

@@ -67,6 +67,8 @@ I wanted AI tooling that worked the same way. So I built it.
 ## Highlights
 
 - 🧠 **PM auto-orchestration** — the team is shaped to fit your project, not picked from a fixed menu.
+- 🎟 **Your Claude plan is enough** — with Claude Code installed and signed in, Usta plans the team and runs it on your plan. API keys are optional.
+- 📦 **Ready-made teams** — a web app team and an API service team come with the app.
 - 🔀 **Shared event bus** — SQLite-backed pub/sub, fuzzy topic match, auto inter-agent reactions.
 - ⚡ **Real PTYs per role** — SwiftTerm, with scrollback that survives daemon restarts.
 - 👁 **Idle watcher** — daemon detects when a role finishes and publishes its announcements.
@@ -98,7 +100,11 @@ Then open **Usta** from Applications — done.
    ```
 3. Open **Usta**. The daemon spawns automatically.
 
-> 🕹 No API key yet? Hit **“Watch the demo”** on the welcome screen — it replays a real team run so you can see the orchestration before configuring anything.
+**What you need:** at least one coding CLI. [Claude Code](https://claude.com/claude-code) with a Claude plan covers everything; Codex, Gemini CLI and Aider (with Ollama) work too. Settings → **On this Mac** shows what Usta found and how to install the rest.
+
+> This is how `main` works. **v0.2.0 and older** need an API key to plan a team.
+
+> 🕹 Just looking? Hit **“Watch the demo”** on the welcome screen — it replays a team run so you can see the orchestration before setting anything up.
 
 > 📖 First time? Walk through the full 10-step guide: **[usta-ai.vercel.app/guide.html](https://usta-ai.vercel.app/guide.html)**
 

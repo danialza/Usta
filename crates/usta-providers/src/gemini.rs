@@ -21,12 +21,13 @@ const DEFAULT_BASE: &str = "https://generativelanguage.googleapis.com";
 async fn post_with_retry(
     http: &reqwest::Client,
     url: &str,
+    key: &str,
     body: &serde_json::Value,
 ) -> anyhow::Result<reqwest::Response> {
     let mut delay_ms = 600u64;
     let mut last_err = String::new();
     for attempt in 0..4 {
-        let resp = http.post(url).json(body).send().await?;
+        let resp = http.post(url).header("x-goog-api-key", key).json(body).send().await?;
         let st = resp.status();
         if st.is_success() {
             return Ok(resp);
@@ -94,26 +95,17 @@ impl Provider for GeminiProvider {
     fn name(&self) -> &'static str { "gemini" }
 
     fn default_models(&self) -> Vec<String> {
-        // Current valid IDs on v1beta (mid-2025). Older bare `gemini-1.5-flash`
-        // returns 404; use suffixed variants.
-        vec![
-            "gemini-2.5-flash".into(),
-            "gemini-2.0-flash".into(),
-            "gemini-2.0-flash-lite".into(),
-            "gemini-1.5-flash-002".into(),
-            "gemini-1.5-flash-8b".into(),
-            "gemini-2.5-pro".into(),
-            "gemini-1.5-pro-002".into(),
-        ]
+        crate::models::offered("gemini")
     }
 
     async fn available(&self) -> bool { self.api_key.is_some() }
 
-    async fn chat(&self, req: ChatRequest) -> anyhow::Result<ChatStream> {
+    async fn chat(&self, mut req: ChatRequest) -> anyhow::Result<ChatStream> {
+        req.model = crate::models::current(&req.model);
         let key = self.api_key.clone().ok_or_else(|| anyhow::anyhow!("GEMINI_API_KEY not set"))?;
         let url = format!(
-            "{}/v1beta/models/{}:streamGenerateContent?alt=sse&key={}",
-            self.base_url, req.model, key
+            "{}/v1beta/models/{}:streamGenerateContent?alt=sse",
+            self.base_url, req.model
         );
         let contents: Vec<serde_json::Value> = req
             .messages
@@ -125,14 +117,15 @@ impl Provider for GeminiProvider {
             body["systemInstruction"] = json!({ "parts": [{ "text": s }] });
         }
 
-        let resp = post_with_retry(&self.http, &url, &body).await?;
+        let resp = post_with_retry(&self.http, &url, &key, &body).await?;
 
         let stream = try_stream! {
             let mut bytes = resp.bytes_stream();
             let mut buf = String::new();
+            let mut text = crate::Utf8::default();
             while let Some(chunk) = bytes.next().await {
                 let chunk = chunk?;
-                buf.push_str(&String::from_utf8_lossy(&chunk));
+                buf.push_str(&text.push(&chunk));
                 while let Some(idx) = buf.find('\n') {
                     let line = buf[..idx].to_string();
                     buf.drain(..idx + 1);
@@ -157,14 +150,15 @@ impl Provider for GeminiProvider {
 
     async fn chat_agentic(
         &self,
-        req: ChatRequest,
+        mut req: ChatRequest,
         tools: Vec<ToolSpec>,
         exec: ToolExec,
     ) -> anyhow::Result<AgentStream> {
+        req.model = crate::models::current(&req.model);
         let key = self.api_key.clone().ok_or_else(|| anyhow::anyhow!("GEMINI_API_KEY not set"))?;
         let url = format!(
-            "{}/v1beta/models/{}:generateContent?key={}",
-            self.base_url, req.model, key
+            "{}/v1beta/models/{}:generateContent",
+            self.base_url, req.model
         );
         let http = self.http.clone();
         let system = req.system.clone();
@@ -193,7 +187,7 @@ impl Provider for GeminiProvider {
                     body["tools"] = json!([{ "functionDeclarations": fn_decls }]);
                 }
 
-                let resp = post_with_retry(&http, &url, &body).await?;
+                let resp = post_with_retry(&http, &url, &key, &body).await?;
                 let bytes = resp.bytes().await?;
                 let v: serde_json::Value = serde_json::from_slice(&bytes)?;
                 let parts = v["candidates"][0]["content"]["parts"].as_array().cloned().unwrap_or_default();
@@ -203,7 +197,7 @@ impl Provider for GeminiProvider {
                 for p in &parts {
                     if let Some(t) = p["text"].as_str() {
                         if !t.is_empty() { yield AgentDelta::Text(t.to_string()); }
-                        model_parts.push(json!({ "text": t }));
+                        model_parts.push(p.clone());
                     } else if let Some(fc) = p.get("functionCall") {
                         let name = fc["name"].as_str().unwrap_or("").to_string();
                         let args = fc["args"].clone();

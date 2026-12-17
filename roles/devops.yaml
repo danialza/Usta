@@ -2,7 +2,7 @@ name: devops
 emoji: "🚀"
 description: DevOps engineer for CI/CD, containers, and deploys.
 default_provider: anthropic
-default_model: claude-sonnet-4-6
+default_model: claude-sonnet-5-5
 allowed_tools:
   - shell
   - fs_read

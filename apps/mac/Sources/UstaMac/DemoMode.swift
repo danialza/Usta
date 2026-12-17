@@ -63,8 +63,8 @@ enum DemoRunner {
     This folder was created by Usta's demo mode. The events you're watching
     are a scripted replay of a real team run — no API key needed.
 
-    Connect your Anthropic / OpenAI / Gemini key in Settings and press
-    "Start Team" to run the real thing.
+    With Claude Code installed and a Claude plan, press "Start Team" to run
+    the real thing. No API key needed there either.
     """
 
     /// 4-role demo team (same shape as templates/web-app-team.ustateam.yaml).
@@ -78,7 +78,7 @@ enum DemoRunner {
       description: breaks the idea into tasks and routes work
       system_prompt: You are the product manager. Plan lean, publish kickoff.plan.ready.
       default_provider: anthropic
-      default_model: claude-sonnet-4-6
+      default_model: claude-sonnet-5-5
       allowed_tools: [fs_read, fs_write]
       handoff_topics:
         publishes: [kickoff.plan.ready]
@@ -91,7 +91,7 @@ enum DemoRunner {
       description: builds the UI
       system_prompt: You are the frontend engineer.
       default_provider: anthropic
-      default_model: claude-sonnet-4-6
+      default_model: claude-sonnet-5-5
       allowed_tools: [fs_read, fs_write]
       handoff_topics:
         publishes: [ui.ready]
@@ -104,7 +104,7 @@ enum DemoRunner {
       description: builds the API
       system_prompt: You are the backend engineer.
       default_provider: anthropic
-      default_model: claude-sonnet-4-6
+      default_model: claude-sonnet-5-5
       allowed_tools: [fs_read, fs_write]
       handoff_topics:
         publishes: [api.ready]
@@ -117,7 +117,7 @@ enum DemoRunner {
       description: verifies end to end
       system_prompt: You are QA.
       default_provider: anthropic
-      default_model: claude-sonnet-4-6
+      default_model: claude-sonnet-5-5
       allowed_tools: [fs_read, fs_write]
       handoff_topics:
         publishes: [qa.report.ready, issue.reported]
