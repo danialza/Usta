@@ -331,7 +331,7 @@ struct AssistantPane: View {
                     : Self.defaultCommand(provider: selectedProvider, model: selectedModel)
             }
             // One-shot: which CLIs are actually installed (drives the picker
-            // labels). Done off the main thread; each `which` spawns a shell.
+            // labels). Done off the main thread: the first look asks the shell for PATH.
             let bins = ["claude", "codex", "gemini", "aider"]
             let avail = await Task.detached { () -> [String: Bool] in
                 var m: [String: Bool] = [:]
@@ -356,23 +356,9 @@ struct AssistantPane: View {
         .clipped()
     }
 
-    /// Is a CLI binary resolvable on the user's login-shell PATH?
-    /// (The daemon launches via a login shell, so check the same way.)
+    /// Is a CLI installed? Looks through the same PATH the daemon gets.
     nonisolated static func cliInstalled(_ bin: String) -> Bool {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        p.arguments = ["-lic", "command -v \(bin)"]
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = Pipe()
-        do {
-            try p.run()
-            p.waitUntilExit()
-            let out = (try? pipe.fileHandleForReading.readToEnd()) ?? Data()
-            return p.terminationStatus == 0 && !out.isEmpty
-        } catch {
-            return true   // can't check → don't block the user
-        }
+        LoginShell.find(bin) != nil
     }
 
     /// Friendly CLI name for a provider id.
@@ -649,7 +635,8 @@ struct AssistantPane: View {
         // Preflight: is the CLI binary installed? If not, DON'T tear down the
         // working session — show an actionable error instead of a dead pane.
         let bin = Self.cliName(for: provider)
-        if !Self.cliInstalled(bin) {
+        let installed = await Task.detached { Self.cliInstalled(bin) }.value
+        if !installed {
             cliAvailability[bin] = false
             cliMissing = bin     // surface the install alert
             return
