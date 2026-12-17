@@ -50,6 +50,14 @@ enum DaemonSpawner {
         return Int64(mod.timeIntervalSince1970 * 1000)
     }
 
+    /// Is the daemon we would launch the one inside this app? False for
+    /// USTAD_BIN, ~/.local/bin and dev builds, whose version may differ.
+    static func usesBundledBinary() -> Bool {
+        guard let exe = Bundle.main.executableURL else { return false }
+        return locateBinary()?.path
+            == exe.deletingLastPathComponent().appendingPathComponent("ustad").path
+    }
+
     /// True if something is accepting on the given UDS path.
     static func isSocketAlive(_ path: String) -> Bool {
         guard FileManager.default.fileExists(atPath: path) else { return false }
@@ -131,6 +139,9 @@ enum DaemonSpawner {
         proc.arguments = ["--socket", socket]
 
         var env = ProcessInfo.processInfo.environment
+        // The agents' CLIs (claude, codex, …) run inside the daemon, so it
+        // needs the PATH of the user's terminal, not the one Finder gives.
+        env["PATH"] = LoginShell.path
         if let key = anthropicKey, !key.isEmpty { env["ANTHROPIC_API_KEY"] = key }
         if let key = geminiKey, !key.isEmpty { env["GEMINI_API_KEY"] = key }
         if let key = openaiKey, !key.isEmpty { env["OPENAI_API_KEY"] = key }
