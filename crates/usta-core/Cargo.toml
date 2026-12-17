@@ -16,3 +16,4 @@ portable-pty = { workspace = true }
 uuid = { workspace = true }
 async-trait = { workspace = true }
 bytes = { workspace = true }
+nix = { workspace = true }

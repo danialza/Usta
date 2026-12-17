@@ -101,6 +101,13 @@ service Usta {
   rpc ExportTeam(ExportTeamRequest) returns (ExportTeamResponse);
   rpc ImportTeam(ImportTeamRequest) returns (ImportTeamResponse);
 
+  // What this project's own roles want to run or do unasked and the user has
+  // not allowed yet. Until then such commands don't start (CreateTerminal
+  // answers FAILED_PRECONDITION) and such roles ask first.
+  rpc ReviewTeam(ReviewTeamRequest) returns (TeamReview);
+  // The user saw these exact items and allowed them.
+  rpc ApproveTeam(TeamReview) returns (Empty);
+
   // Merge a role's worktree branch (usta/<role>) back into the workspace's
   // current branch. Returns git's output either way.
   rpc MergeRoleBranch(MergeRoleBranchRequest) returns (MergeRoleBranchResponse);
@@ -126,6 +133,19 @@ message RoleCost {
 message CostReport {
   repeated RoleCost roles = 1;
   double total_usd        = 2;
+}
+
+message ReviewTeamRequest { string workspace_id = 1; }
+
+message TeamReviewItem {
+  string role = 1;
+  string kind = 2; // "command" = text is a shell command | "powers" = text says what it may do
+  string text = 3;
+}
+
+message TeamReview {
+  string workspace_id           = 1;
+  repeated TeamReviewItem items = 2;
 }
 
 message MergeRoleBranchRequest {
@@ -441,6 +461,7 @@ message Role {
   // to CLI backend.
   string cli_command       = 12;
   string kickoff           = 13;
+  string system_prompt     = 14;
 }
 
 message ListRolesRequest {

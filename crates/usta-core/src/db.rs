@@ -110,6 +110,18 @@ CREATE TABLE IF NOT EXISTS term_log (
     FOREIGN KEY (terminal_id) REFERENCES terminals(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_term_log_tid ON term_log(terminal_id, id);
+
+-- What the user allowed a project's roles to run or do. `text` is the exact
+-- wording they saw, so a changed command is a new question.
+CREATE TABLE IF NOT EXISTS approvals (
+    workspace_id    TEXT NOT NULL,
+    role            TEXT NOT NULL,
+    kind            TEXT NOT NULL,
+    text            TEXT NOT NULL,
+    created_unix_ms INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, role, kind, text),
+    FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
 "#;
 
 #[derive(Debug, Clone)]
@@ -270,6 +282,32 @@ impl Db {
             params![now, id],
         )?;
         Ok(())
+    }
+
+    /// Terminals never outlive the daemon: close what an earlier run left open.
+    pub fn close_stale_terminals(&self, now: i64) -> rusqlite::Result<usize> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE terminals SET closed_unix_ms = ?1 WHERE closed_unix_ms IS NULL",
+            params![now],
+        )
+    }
+
+    pub fn approve(&self, workspace_id: &str, role: &str, kind: &str, text: &str, now: i64) -> rusqlite::Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT OR IGNORE INTO approvals (workspace_id, role, kind, text, created_unix_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![workspace_id, role, kind, text, now],
+        )?;
+        Ok(())
+    }
+
+    /// A failed read counts as "not allowed".
+    pub fn is_approved(&self, workspace_id: &str, role: &str, kind: &str, text: &str) -> bool {
+        self.conn.lock().unwrap().query_row(
+            "SELECT 1 FROM approvals WHERE workspace_id = ?1 AND role = ?2 AND kind = ?3 AND text = ?4",
+            params![workspace_id, role, kind, text],
+            |_| Ok(()),
+        ).is_ok()
     }
 
     pub fn list_terminals(&self, workspace_id: Option<&str>) -> rusqlite::Result<Vec<TerminalRow>> {

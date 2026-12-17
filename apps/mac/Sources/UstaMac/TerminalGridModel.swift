@@ -36,6 +36,12 @@ final class TerminalGridModel: ObservableObject {
         }
     }
 
+    /// Let go of the streams; the daemon's terminals go on.
+    func detach() {
+        sessions.forEach { $0.stop() }
+        sessions.removeAll()
+    }
+
     private func attach(terminal: Usta_V1_Terminal, client: UstaClientModel) {
         let session = TerminalSession(
             id: terminal.id,

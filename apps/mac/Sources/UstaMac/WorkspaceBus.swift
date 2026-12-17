@@ -7,6 +7,10 @@ import UserNotifications
 /// badge color) and ActivityFeed (next-ready banner, fan-out hints).
 @MainActor
 final class WorkspaceBus: ObservableObject {
+    /// Messages between this project's views. See ProjectState.
+    let notes = NotificationCenter()
+    /// What the project's files want to run and the user has not allowed yet.
+    @Published var review: [Usta_V1_TeamReviewItem] = []
     @Published var events: [Usta_V1_Event] = []
     @Published var roles: [Usta_V1_Role] = []
     /// Event ids newly observed since last poll (UI highlights them).
@@ -412,6 +416,15 @@ final class WorkspaceBus: ObservableObject {
 
     func stop() { pollTask?.cancel(); pollTask = nil }
 
+    /// False once the user has left the project: no pane is there to act.
+    var isOnScreen: Bool { pollTask != nil }
+
+    func loadReview(workspaceID: String, client: UstaClientModel) async {
+        if let items = await client.reviewTeam(workspaceID: workspaceID), items != review {
+            review = items
+        }
+    }
+
     func updateRoles(_ rs: [Usta_V1_Role]) { self.roles = rs }
 
     /// Trigger an immediate refresh outside the poll cadence (Refresh button).
@@ -457,7 +470,7 @@ final class WorkspaceBus: ObservableObject {
         /docs/REVIEW-\(ev.topic.replacingOccurrences(of: ".", with: "-")).md. \
         Publish issue.reported for each concrete defect (one line each), or state LGTM if clean.
         """
-        NotificationCenter.default.post(
+        notes.post(
             name: .ustaCrossReview,
             object: nil,
             userInfo: ["role": reviewer.name, "prompt": prompt]
@@ -537,7 +550,7 @@ final class WorkspaceBus: ObservableObject {
             var triggered: Set<String> = []
             for ev in newEvents {
                 for r in roles where r.handoffSubscribes.contains(ev.topic) && r.name != ev.fromRole {
-                    NotificationCenter.default.post(name: .ustaEventForRole, object: r.name)
+                    notes.post(name: .ustaEventForRole, object: r.name)
                     triggered.insert(r.name)
                 }
                 maybeQueueCrossReview(for: ev, workspaceID: workspaceID)
@@ -588,7 +601,7 @@ final class WorkspaceBus: ObservableObject {
             if next != pinnedBottleneckName {
                 pinnedBottleneckName = next
                 if let n = next, shouldAutoRegen(n) {
-                    NotificationCenter.default.post(name: .ustaAutoRegenerate, object: n)
+                    notes.post(name: .ustaAutoRegenerate, object: n)
                     markAutoRegenFired(n)
                 }
             }
@@ -597,7 +610,7 @@ final class WorkspaceBus: ObservableObject {
         // poll. Avoids 429-bombing anthropic with N parallel regens every
         // 1.2s tick. Per-role 60s cooldown on top.
         for name in newlyReady where shouldAutoRegen(name) {
-            NotificationCenter.default.post(name: .ustaAutoRegenerate, object: name)
+            notes.post(name: .ustaAutoRegenerate, object: name)
             markAutoRegenFired(name)
         }
         // Drop fired flag for roles that left ready/bottleneck so a future

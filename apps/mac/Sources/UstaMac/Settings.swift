@@ -7,25 +7,26 @@ final class AppSettings: ObservableObject {
     @Published var socketPath: String { didSet { save(Self.socketKey, socketPath) } }
     // API keys live in the Keychain, NOT UserDefaults. The published value is
     // an in-memory mirror; didSet writes through to the Keychain.
+    @Published private(set) var keysSaved = true
     @Published var anthropicKey: String {
         didSet {
             let t = anthropicKey.trimmingCharacters(in: .whitespacesAndNewlines)
             if t != anthropicKey { anthropicKey = t; return } // re-trigger w/ trimmed
-            Keychain.set(anthropicKey, account: Self.anthKey)
+            keysSaved = Keychain.set(anthropicKey, account: Self.anthKey)
         }
     }
     @Published var geminiKey: String {
         didSet {
             let t = geminiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             if t != geminiKey { geminiKey = t; return }
-            Keychain.set(geminiKey, account: Self.gemKey)
+            keysSaved = Keychain.set(geminiKey, account: Self.gemKey)
         }
     }
     @Published var openaiKey: String {
         didSet {
             let t = openaiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             if t != openaiKey { openaiKey = t; return }
-            Keychain.set(openaiKey, account: Self.oaiKey)
+            keysSaved = Keychain.set(openaiKey, account: Self.oaiKey)
         }
     }
     @Published var ollamaHost: String { didSet { save(Self.ollamaKey, ollamaHost) } }
@@ -78,9 +79,15 @@ final class AppSettings: ObservableObject {
     func loadKeys() async {
         if keysLoaded { return }
         let anth = Self.anthKey, gem = Self.gemKey, oai = Self.oaiKey
-        let (kcA, kcG, kcO) = await Task.detached(priority: .userInitiated) {
-            (Keychain.get(account: anth), Keychain.get(account: gem), Keychain.get(account: oai))
+        let found: (a: String?, g: String?, o: String?)? = await Task.detached(priority: .userInitiated) {
+            guard Keychain.available else { return nil }
+            return (Keychain.get(account: anth), Keychain.get(account: gem), Keychain.get(account: oai))
         }.value
+        guard let (kcA, kcG, kcO) = found else {
+            keysSaved = false
+            keysLoaded = true
+            return
+        }
 
         let d = UserDefaults.standard
         // One-time migration of the pre-Keychain plaintext values.
@@ -96,12 +103,10 @@ final class AppSettings: ObservableObject {
         if let v = kcO?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty { openaiKey = v }
 
         if kcA == nil, let l = legacyA, !l.isEmpty {
-            Keychain.set(l.trimmingCharacters(in: .whitespacesAndNewlines), account: Self.anthKey)
-            d.removeObject(forKey: Self.anthKey)
+            if Keychain.set(l, account: Self.anthKey) { d.removeObject(forKey: Self.anthKey) }
         }
         if kcG == nil, let l = legacyG, !l.isEmpty {
-            Keychain.set(l.trimmingCharacters(in: .whitespacesAndNewlines), account: Self.gemKey)
-            d.removeObject(forKey: Self.gemKey)
+            if Keychain.set(l, account: Self.gemKey) { d.removeObject(forKey: Self.gemKey) }
         }
         keysLoaded = true
     }
@@ -205,6 +210,11 @@ struct SettingsView: View {
 
                 daemonBox
                 if legacyKeysPresent { legacyImportBox }
+                if !settings.keysSaved {
+                    Label("macOS didn't let Usta use the Keychain, so API keys are not saved. Unlock it or allow access, then reopen Usta.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout).foregroundStyle(.orange)
+                }
                 anthropicBox
                 openaiBox
                 geminiBox

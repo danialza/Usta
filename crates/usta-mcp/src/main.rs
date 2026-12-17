@@ -54,6 +54,9 @@ fn tool_defs() -> Value {
     json!([
         {
             "name": "publish_event",
+            // Truthful hints, so a sandboxed Codex doesn't stop to ask about
+            // each message to the team.
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
             "description": "Announce a handoff to the team. Other agents subscribed to the topic will see it (and may auto-react).",
             "inputSchema": {
                 "type": "object",
@@ -66,6 +69,7 @@ fn tool_defs() -> Value {
         },
         {
             "name": "list_events",
+            "annotations": { "readOnlyHint": true, "openWorldHint": false },
             "description": "List recent team activity (handoff events) for this workspace.",
             "inputSchema": {
                 "type": "object",
@@ -77,6 +81,7 @@ fn tool_defs() -> Value {
         },
         {
             "name": "wait_for_event",
+            "annotations": { "readOnlyHint": true, "openWorldHint": false },
             "description": "Block until a team event matching one of the given topics arrives, or timeout. Use this to wait for upstream work (e.g. QA waits for tests.needed).",
             "inputSchema": {
                 "type": "object",

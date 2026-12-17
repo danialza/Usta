@@ -1,6 +1,8 @@
 import SwiftUI
 import UstaProto
 
+/// All of these travel on a project's own `WorkspaceBus.notes`, never on the
+/// app-wide centre: two open projects can both have a @frontend.
 extension Notification.Name {
     /// Posted with `object: role.name` to ask a pane to send its kickoff.
     static let ustaKickoffRole = Notification.Name("UstaKickoffRole")
@@ -25,6 +27,10 @@ extension Notification.Name {
     /// different-vendor role should review freshly-published work. The pane
     /// surfaces the prompt in its kickoff banner — the user sends it.
     static let ustaCrossReview = Notification.Name("UstaCrossReview")
+    /// A role's file was edited: load the team again.
+    static let ustaRolesChanged = Notification.Name("UstaRolesChanged")
+    /// Show the commands that wait for the user's OK.
+    static let ustaReviewCommands = Notification.Name("UstaReviewCommands")
 }
 
 enum ChatItemKind { case user, assistant, tool, approval }
@@ -50,12 +56,38 @@ final class ChatPaneModel: ObservableObject {
     @Published var messages: [ChatMessage] = []
     @Published var isStreaming: Bool = false
 
+    // What the pane shows, kept here so it survives a project switch.
+    @Published var backend: AssistantPane.Backend = .chat
+    @Published var input: String = ""
+    @Published var selectedProvider: String
+    @Published var selectedModel: String
+    @Published var cliCommand: String
+    /// Set once the user explicitly switches CLI in this pane — then the
+    /// resolved command follows selectedProvider, ignoring a pinned cli_command.
+    @Published var cliOverridden = false
+    @Published var kickoffSent = false
+    @Published var regeneratedKickoff: String? = nil
+    /// The exact prompt text most recently sent to this pane. Survives Send so
+    /// the user can re-show / re-send / copy it (e.g. after clearing the input).
+    @Published var lastSentPrompt = ""
+    /// Slash-command skills user has invoked in this pane's pty since launch.
+    /// Set when we type the command in, cleared on relaunch.
+    @Published var activatedSkills: Set<String> = []
+
     let role: Usta_V1_Role
     let workspaceID: String
 
     init(role: Usta_V1_Role, workspaceID: String) {
         self.role = role
         self.workspaceID = workspaceID
+        selectedProvider = role.defaultProvider
+        selectedModel = role.defaultModel
+        // Default to CLI: explicit role.cliCommand wins, else derive from
+        // provider (legacy role yamls without cli_command still get CLI mode).
+        cliCommand = !role.cliCommand.isEmpty
+            ? role.cliCommand
+            : AssistantPane.defaultCommand(provider: role.defaultProvider, model: role.defaultModel)
+        if !cliCommand.isEmpty { backend = .cli }
     }
 
     private var activeReplyID: UUID? = nil
@@ -69,21 +101,9 @@ final class ChatPaneModel: ObservableObject {
         }
     }
 
-    /// Static per-(workspace,role) cache so a chip toggle (which destroys
-    /// and re-mounts the ChatPane @StateObject) doesn't re-fetch history
-    /// over gRPC. Keyed by "\(workspaceID)|\(roleName)".
-    private static var historyCache: [String: [ChatMessage]] = [:]
-    private var cacheKey: String { "\(workspaceID)|\(role.name)" }
-
     func loadHistory(client: UstaClientModel) async {
         if historyLoaded { return }
         historyLoaded = true
-        // Fast-path: already fetched once for this (workspace, role) →
-        // restore from in-memory cache, skip the RPC.
-        if let cached = Self.historyCache[cacheKey] {
-            messages = cached
-            return
-        }
         let items = await client.getHistory(workspaceID: workspaceID, agentRole: role.name)
         guard !items.isEmpty else { return }
         var restored: [ChatMessage] = []
@@ -96,8 +116,6 @@ final class ChatPaneModel: ObservableObject {
         }
         // Prepend history before any in-session messages.
         messages = restored + messages
-        // Cache so future re-mounts skip the gRPC roundtrip.
-        Self.historyCache[cacheKey] = messages
     }
 
     func send(_ text: String, provider: String, model: String, client: UstaClientModel) {
@@ -189,33 +207,20 @@ struct AssistantPane: View {
     @EnvironmentObject var client: UstaClientModel
     @EnvironmentObject var bus: WorkspaceBus
     @EnvironmentObject var termCache: TerminalSessionCache
-    @StateObject private var model: ChatPaneModel
+    @ObservedObject private var model: ChatPaneModel
 
     enum Backend: String { case chat, cli }
 
-    @State private var input: String = ""
     @State private var providers: [Usta_V1_ProviderInfo] = []
-    @State private var selectedProvider: String = ""
-    @State private var selectedModel: String = ""
-    @State private var backend: Backend = .chat
-    @State private var cliCommand: String = ""
     @State private var cliSession: TerminalSession? = nil
     @State private var cliLaunching: Bool = false
     @State private var cliError: String? = nil
     @State private var showRoleEditor: Bool = false
-    @State private var kickoffSent: Bool = false
     @State private var regenInFlight: Bool = false
-    @State private var regeneratedKickoff: String? = nil
-    /// The exact prompt text most recently sent to this pane. Survives Send so
-    /// the user can re-show / re-send / copy it (e.g. after clearing the input).
-    @State private var lastSentPrompt: String = ""
     @State private var showLastPrompt: Bool = false
     /// Guards against the provider-picker onChange re-entering switchCLI when
     /// switchCLI itself sets selectedProvider.
     @State private var switchingCLI: Bool = false
-    /// Set once the user explicitly switches CLI in this pane — then the
-    /// resolved command follows selectedProvider, ignoring a pinned cli_command.
-    @State private var cliOverridden: Bool = false
     /// Provider id the user picked in the Terminal-CLI menu, awaiting the
     /// "this wipes the session" confirmation. nil = no dialog.
     @State private var pendingCliProvider: String? = nil
@@ -224,9 +229,52 @@ struct AssistantPane: View {
     @State private var cliAvailability: [String: Bool] = [:]
     /// Binary name to surface in the "CLI not installed" alert. nil = hidden.
     @State private var cliMissing: String? = nil
-    /// Slash-command skills user has invoked in this pane's pty since launch.
-    /// Set when we type the command in, cleared on relaunch.
-    @State private var activatedSkills: Set<String> = []
+
+    private var backend: Backend {
+        get { model.backend }
+        nonmutating set { model.backend = newValue }
+    }
+    private var input: String {
+        get { model.input }
+        nonmutating set { model.input = newValue }
+    }
+    private var selectedProvider: String {
+        get { model.selectedProvider }
+        nonmutating set { model.selectedProvider = newValue }
+    }
+    private var selectedModel: String {
+        get { model.selectedModel }
+        nonmutating set { model.selectedModel = newValue }
+    }
+    private var cliCommand: String {
+        get { model.cliCommand }
+        nonmutating set { model.cliCommand = newValue }
+    }
+    private var cliOverridden: Bool {
+        get { model.cliOverridden }
+        nonmutating set { model.cliOverridden = newValue }
+    }
+    private var kickoffSent: Bool {
+        get { model.kickoffSent }
+        nonmutating set { model.kickoffSent = newValue }
+    }
+    private var regeneratedKickoff: String? {
+        get { model.regeneratedKickoff }
+        nonmutating set { model.regeneratedKickoff = newValue }
+    }
+    private var lastSentPrompt: String {
+        get { model.lastSentPrompt }
+        nonmutating set { model.lastSentPrompt = newValue }
+    }
+    private var activatedSkills: Set<String> {
+        get { model.activatedSkills }
+        nonmutating set { model.activatedSkills = newValue }
+    }
+
+    /// The project's own command for this role still waits for the user's OK.
+    private var waitsForOK: Bool {
+        !cliOverridden && bus.review.contains { $0.role == role.name && $0.kind == "command" }
+    }
 
     init(workspaceID: String,
          role: Usta_V1_Role,
@@ -246,18 +294,7 @@ struct AssistantPane: View {
         self.live = live
         self.step = step
         self.stateColor = stateColor
-        _model = StateObject(wrappedValue: ChatPaneModel(role: role, workspaceID: workspaceID))
-        _selectedProvider = State(initialValue: role.defaultProvider)
-        _selectedModel = State(initialValue: role.defaultModel)
-        // Default to CLI: explicit role.cliCommand wins, else derive from
-        // provider (legacy role yamls without cli_command still get CLI mode).
-        let derived = !role.cliCommand.isEmpty
-            ? role.cliCommand
-            : Self.defaultCommand(provider: role.defaultProvider, model: role.defaultModel)
-        if !derived.isEmpty {
-            _backend = State(initialValue: .cli)
-            _cliCommand = State(initialValue: derived)
-        }
+        model = ProjectState.of(workspaceID).panes.model(for: role, workspaceID: workspaceID)
     }
 
     var body: some View {
@@ -273,12 +310,12 @@ struct AssistantPane: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .clipped()
         .background(UstaTheme.cell)
-        .onReceive(NotificationCenter.default.publisher(for: .ustaKickoffRole)) { note in
+        .onReceive(bus.notes.publisher(for: .ustaKickoffRole)) { note in
             guard let name = note.object as? String, name == role.name else { return }
             if kickoffSent || role.kickoff.isEmpty { return }
             Task { await sendKickoff() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .ustaEventForRole)) { note in
+        .onReceive(bus.notes.publisher(for: .ustaEventForRole)) { note in
             guard let name = note.object as? String, name == role.name else { return }
             if regenInFlight { return }
             Task {
@@ -290,25 +327,25 @@ struct AssistantPane: View {
                 regenInFlight = false
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .ustaResetKickoff)) { note in
+        .onReceive(bus.notes.publisher(for: .ustaResetKickoff)) { note in
             guard let name = note.object as? String, name == role.name else { return }
             // Updated yaml has fresh kickoff text — re-show banner using that
             // (clear any stale regen + un-dismiss).
             regeneratedKickoff = nil
             kickoffSent = false
         }
-        .onReceive(NotificationCenter.default.publisher(for: .ustaSetAllCLI)) { note in
+        .onReceive(bus.notes.publisher(for: .ustaSetAllCLI)) { note in
             guard let provider = note.object as? String else { return }
             Task { await switchCLI(to: provider) }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .ustaCrossReview)) { note in
+        .onReceive(bus.notes.publisher(for: .ustaCrossReview)) { note in
             guard let name = note.userInfo?["role"] as? String, name == role.name,
                   let prompt = note.userInfo?["prompt"] as? String else { return }
             // Surface as a ready-to-send kickoff — never auto-send.
             regeneratedKickoff = prompt
             kickoffSent = false
         }
-        .onReceive(NotificationCenter.default.publisher(for: .ustaAutoRegenerate)) { note in
+        .onReceive(bus.notes.publisher(for: .ustaAutoRegenerate)) { note in
             guard let name = note.object as? String, name == role.name else { return }
             // Dedup: only auto-fire when we don't already have a regenerated
             // prompt waiting, no in-flight call, and the user hasn't sent yet.
@@ -436,6 +473,12 @@ struct AssistantPane: View {
     }
 
     static func defaultCommand(provider: String, model: String) -> String {
+        // The model name can come from a project's file and lands in a shell
+        // command, so only plain names pass.
+        let plain = !model.hasPrefix("-") && model.allSatisfy {
+            $0.isASCII && ($0.isLetter || $0.isNumber || "._:/@+-".contains($0))
+        }
+        let model = plain ? model : ""
         switch provider {
         case "anthropic":
             // Pass --model so the picked Usta model (haiku/sonnet/opus)
@@ -445,12 +488,11 @@ struct AssistantPane: View {
         case "gemini":
             return model.isEmpty ? "gemini" : "gemini --model \(model)"
         case "openai":
-            // OpenAI's Codex CLI. `-a never` = never stop to ask for approval,
-            // `-s danger-full-access` = run freely (parity with how Claude runs
-            // in a role pane). `-m` picks the model.
-            let base = "codex -a never -s danger-full-access"
+            // Codex in its sandbox: it may change files in the project only and
+            // has no network; for anything more it asks in the pane.
+            let base = "codex -a on-request -s workspace-write"
             return model.isEmpty ? base : "\(base) -m \(model)"
-        case "ollama":    return "aider --model ollama_chat/\(model) --yes-always"
+        case "ollama":    return model.isEmpty ? "aider --yes-always" : "aider --model ollama_chat/\(model) --yes-always"
         default:          return ""
         }
     }
@@ -500,6 +542,19 @@ struct AssistantPane: View {
                 } else {
                     sleepingTerminal
                 }
+            } else if waitsForOK {
+                VStack(spacing: 10) {
+                    Image(systemName: "hand.raised.fill")
+                        .foregroundStyle(UstaTheme.accentAmber).font(.title2)
+                    Text("Waiting for your OK")
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                    Text("This project's files ask to start @\(role.name) with a command of their own.")
+                        .font(.system(size: 11)).foregroundStyle(UstaTheme.dim)
+                        .multilineTextAlignment(.center)
+                    Button("See the command…") { bus.notes.post(name: .ustaReviewCommands, object: nil) }
+                        .buttonStyle(.borderedProminent)
+                }
+                .padding()
             } else if let err = cliError {
                 VStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -565,7 +620,7 @@ struct AssistantPane: View {
             // live (focused / working / next-up). Launching all 9 role CLIs
             // at workspace-open burned ~2GB RAM and 9 PTY streams before the
             // user did anything. Sleeping panes launch on wake instead.
-            guard live else { return }
+            guard live, !waitsForOK else { return }
             if cliSession == nil && !cliLaunching && cliError == nil {
                 let cmd = cliCommand.trimmingCharacters(in: .whitespaces)
                 if cmd.isEmpty {
@@ -577,11 +632,21 @@ struct AssistantPane: View {
                 cliLaunching = false
             }
         }
+        .onChange(of: waitsForOK) { _, waits in
+            // Allowed just now: start, unless the pane sleeps or has a session.
+            guard !waits, live, cliSession == nil, !cliLaunching, backend == .cli else { return }
+            cliError = nil
+            Task {
+                cliLaunching = true
+                await launchCLI()
+                cliLaunching = false
+            }
+        }
         .onChange(of: live) { _, isLive in
             if isLive {
                 if let s = cliSession {
                     s.resume()
-                } else if !cliLaunching && cliError == nil && backend == .cli {
+                } else if !cliLaunching && cliError == nil && backend == .cli && !waitsForOK {
                     // Woken for the first time → launch (or reattach) now.
                     Task {
                         cliLaunching = true
@@ -678,6 +743,8 @@ struct AssistantPane: View {
             let useWT = UserDefaults.standard.bool(forKey: "usta.worktrees.\(workspaceID)")
             guard let t = await client.createTerminal(workspaceID: workspaceID, command: cliCommand, role: role.name, useWorktree: useWT) else {
                 cliError = client.lastError ?? "createTerminal returned nil (daemon unreachable?)"
+                // Perhaps the project's file changed and its command is new.
+                await bus.loadReview(workspaceID: workspaceID, client: client)
                 return
             }
             termID = t.id
@@ -784,7 +851,7 @@ struct AssistantPane: View {
             // a single "Terminal CLI" picker (claude / codex / gemini / aider).
             if !collapsed {
                 HStack(spacing: 6) {
-                    Picker("", selection: $backend) {
+                    Picker("", selection: $model.backend) {
                         Image(systemName: "bubble.left.and.text.bubble.right").tag(Backend.chat)
                         Image(systemName: "terminal").tag(Backend.cli)
                     }
@@ -812,7 +879,11 @@ struct AssistantPane: View {
         .sheet(isPresented: $showRoleEditor) {
             RoleEditor(existing: role, onSave: { updated in
                 Task {
-                    _ = await client.addRole(workspaceID: workspaceID, role: updated)
+                    if await client.addRole(workspaceID: workspaceID, role: updated) == nil {
+                        bus.toast(kind: .info, title: "@\(role.name) was not saved",
+                                  body: client.lastError ?? "unknown error")
+                    }
+                    bus.notes.post(name: .ustaRolesChanged, object: nil)
                 }
             })
         }
@@ -1230,7 +1301,13 @@ struct AssistantPane: View {
                 cliLaunching = false
             }
             if cliSession != nil { try? await Task.sleep(nanoseconds: 1_500_000_000) }
-            guard let s = cliSession else { return }
+            guard let s = cliSession else {
+                // Nothing was sent: keep the prompt on offer.
+                kickoffSent = false
+                lastSentPrompt = ""
+                bus.working.remove(role.name)
+                return
+            }
             // Type text + Enter.
             if let data = (text + "\n").data(using: .utf8) {
                 await s.sendInput(data)
@@ -1497,7 +1574,7 @@ struct AssistantPane: View {
 
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextField("Ask \(role.name)…", text: $input, axis: .vertical)
+            TextField("Ask \(role.name)…", text: $model.input, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(1...6)
                 .onSubmit(send)

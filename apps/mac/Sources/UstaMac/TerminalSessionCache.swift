@@ -30,7 +30,10 @@ final class TerminalSessionCache: ObservableObject {
         sessions.removeValue(forKey: role)
     }
 
-    /// Tear everything down — used on workspace switch.
+    /// Project left the screen: stay attached, stop drawing.
+    func suspendAll() { sessions.values.forEach { $0.suspend() } }
+
+    /// Let go of every session. The daemon's terminals are not touched.
     func clear() {
         for s in sessions.values { s.stop() }
         sessions.removeAll()

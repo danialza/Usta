@@ -68,12 +68,12 @@ I wanted AI tooling that worked the same way. So I built it.
 
 - 🧠 **PM auto-orchestration** — the team is shaped to fit your project, not picked from a fixed menu.
 - 🔀 **Shared event bus** — SQLite-backed pub/sub, fuzzy topic match, auto inter-agent reactions.
-- ⚡ **Real PTYs per role** — SwiftTerm, persistent scrollback, survives daemon restarts.
+- ⚡ **Real PTYs per role** — SwiftTerm, with scrollback that survives daemon restarts.
 - 👁 **Idle watcher** — daemon detects when a role finishes and publishes its announcements.
 - 🚧 **Bottleneck detector** — global "Next Action" bar always tells you which role to unblock next.
 - 🔌 **Pluggable LLMs** — Anthropic, Gemini, local Ollama. Per-role. Local-first is real.
 - 🛠 **MCP server included** — drive Usta's bus from any MCP-compatible client.
-- 🔐 **Keychain-backed** — API keys never touch disk.
+- 🔐 **Keychain-backed** — API keys are kept in the macOS Keychain, never in a file.
 - 🎯 **Skills system** — `caveman`, `memory`, `grill`, `tdd`, `diagnose` — pre-loaded, one-click invoke.
 - 📐 **Grill flow** — PM asks sharp clarifying questions *before* scaffolding so the team has real context.
 
@@ -101,6 +101,22 @@ Then open **Usta** from Applications — done.
 > 🕹 No API key yet? Hit **“Watch the demo”** on the welcome screen — it replays a real team run so you can see the orchestration before configuring anything.
 
 > 📖 First time? Walk through the full 10-step guide: **[usta-ai.vercel.app/guide.html](https://usta-ai.vercel.app/guide.html)**
+
+---
+
+## What agents may do on your Mac
+
+Usta runs real coding CLIs in real terminals, with your user's rights. These are the limits:
+
+- **A project's own commands need your OK.** A repo or a shared team file can carry roles with their own command, or roles allowed to change files and run commands unasked. Usta shows you the exact text before any of it runs, and asks again when it changes.
+- **Codex runs in its sandbox** (`-a on-request -s workspace-write`). By default it can change files in the project only and has no network; for anything more it asks in its terminal.
+- **Claude Code and Gemini CLI run with their own permission settings** and ask in their terminal. Usta doesn't put them in a sandbox.
+- **Aider** (local Ollama models) runs with `--yes-always`: it edits project files without asking.
+- **Only Usta's own MCP server is approved in advance.** Any other server in a project's `.mcp.json` is for you to accept in Claude Code.
+- **Quitting stops the agents.** Closing a terminal ends the agent in it and what it started. When you quit, Usta stops the rest, unless you choose to keep them running.
+- **API keys** are in one Keychain item. The daemon gets them as environment variables, and so do the terminals it opens: an agent can read them.
+
+> This describes the code on `main`. **v0.2.0 and older** don't have these limits: they start Codex without its sandbox, approve every MCP server of a project and keep API keys in a plain file (`~/Library/Application Support/usta/secrets.json`). The next version moves that file into the Keychain and deletes it.
 
 ---
 

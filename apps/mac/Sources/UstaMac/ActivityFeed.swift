@@ -107,7 +107,7 @@ struct ActivityFeed: View {
                     .clipShape(Capsule())
                 Spacer()
                 Button {
-                    NotificationCenter.default.post(name: .ustaAutoRegenerate, object: bn.name)
+                    bus.notes.post(name: .ustaAutoRegenerate, object: bn.name)
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "sparkles").font(.system(size: 9))
@@ -137,7 +137,7 @@ struct ActivityFeed: View {
                 Text("@\(name)").font(.system(size: 12, weight: .medium))
                 Spacer()
                 Button {
-                    NotificationCenter.default.post(name: .ustaFocusRole, object: name)
+                    bus.notes.post(name: .ustaFocusRole, object: name)
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 9))

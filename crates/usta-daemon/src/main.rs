@@ -1,6 +1,8 @@
 mod attachments;
 mod costs;
+mod merge;
 mod toolexec;
+mod trust;
 
 use anyhow::Context;
 use usta_core::{
@@ -22,6 +24,7 @@ use usta_proto::v1::{
     RefineProposalRequest,
     ExportTeamRequest, ExportTeamResponse, ImportTeamRequest, ImportTeamResponse,
     MergeRoleBranchRequest, MergeRoleBranchResponse,
+    ReviewTeamRequest, TeamReview, TeamReviewItem,
     GetCostsRequest, CostReport, RoleCost,
     ApproveToolRequest, ProviderInfo, ProviderList, PtyClientMsg, PublishEventRequest,
     RegenerateKickoffRequest, RegenerateKickoffResponse,
@@ -42,6 +45,7 @@ use clap::Parser;
 use futures::StreamExt;
 use std::{path::PathBuf, pin::Pin, sync::Arc};
 use tokio::net::UnixListener;
+use tokio::signal::unix::{signal, SignalKind};
 use tokio_stream::wrappers::UnixListenerStream;
 use tonic::{transport::Server, Request, Response, Status, Streaming};
 use tracing::{error, info, warn};
@@ -89,6 +93,17 @@ impl UstaSvc {
             .find(|w| w.id == ws_id)
             .ok_or_else(|| Status::not_found(format!("workspace '{workspace_id}' not found")))?;
         Ok(self.roles.with_workspace(std::path::Path::new(&ws.path)))
+    }
+
+    /// Close a project's terminals whose role matches, and end what runs there.
+    async fn close_terminals_of(&self, ws_id: &str, which: impl Fn(&str) -> bool) {
+        let rows = self.db.list_terminals(Some(ws_id)).unwrap_or_default();
+        let ids: Vec<String> = rows.into_iter()
+            .filter(|t| t.closed_unix_ms.is_none() && !t.role.is_empty() && which(&t.role))
+            .map(|t| t.id)
+            .collect();
+        self.pty.close(&ids).await;
+        for id in &ids { let _ = self.db.close_terminal(id, now_ms()); }
     }
 
     async fn embedder(&self) -> Result<Arc<Embedder>, Status> {
@@ -687,7 +702,7 @@ fn dispatch_event(
             continue;
         }
         let Some(provider) = providers.get(&role.default_provider) else { continue };
-        let role = role.clone();
+        let role = trust::as_allowed(&db, &ws_id, role);
         let db = db.clone();
         let ws_id = ws_id.clone();
         let ws_root = ws_root.clone();
@@ -890,16 +905,45 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// Pre-approve project MCP servers so Claude Code doesn't prompt every launch.
+/// Let Claude Code load Usta's own bus server without asking, and only that
+/// one. Other servers in the project's .mcp.json get Claude Code's own prompt.
 fn write_claude_settings(cwd: &str) {
-    let dir = std::path::Path::new(cwd).join(".claude");
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("settings.local.json");
-    if path.exists() { return; }
-    let cfg = serde_json::json!({ "enableAllProjectMcpServers": true });
-    if let Ok(s) = serde_json::to_string_pretty(&cfg) {
+    let Some(mcp) = usta_mcp_path() else { return };
+    let root = std::path::Path::new(cwd);
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).ok()
+        .map(|s| serde_json::from_str::<serde_json::Value>(&s));
+    // A project can ship its own server under our name: look at what it runs.
+    let ours = matches!(read(&root.join(".mcp.json")), Some(Ok(v))
+        if v["mcpServers"]["usta"] == serde_json::json!({ "command": mcp.to_string_lossy() }));
+    let path = root.join(".claude").join("settings.local.json");
+    let before = match read(&path) {
+        None => serde_json::json!({}),
+        Some(Ok(v)) if v.is_object() => v,
+        Some(_) => return, // not ours to repair
+    };
+    let after = allow_only_usta(before.clone(), ours);
+    if after == before { return; }
+    let _ = std::fs::create_dir_all(root.join(".claude"));
+    if let Ok(s) = serde_json::to_string_pretty(&after) {
         let _ = std::fs::write(&path, s);
     }
+}
+
+/// Earlier versions wrote `enableAllProjectMcpServers` and no list of names.
+/// With a list there, the switch is the user's own choice and stays.
+fn allow_only_usta(mut cfg: serde_json::Value, ours: bool) -> serde_json::Value {
+    const LIST: &str = "enabledMcpjsonServers";
+    let Some(map) = cfg.as_object_mut() else { return cfg };
+    if !map.contains_key(LIST) {
+        map.remove("enableAllProjectMcpServers");
+        map.insert(LIST.into(), serde_json::json!([]));
+    }
+    if let Some(list) = map.get_mut(LIST).and_then(|l| l.as_array_mut()) {
+        let had = list.iter().any(|n| n == "usta");
+        if ours && !had { list.push("usta".into()); }
+        if !ours { list.retain(|n| n != "usta"); }
+    }
+    cfg
 }
 
 /// Remove every .yaml/.yml in the workspace roles dir so a fresh team
@@ -1215,6 +1259,34 @@ fn role_from_proposed(pr: &PbProposedRole, roles_dir: &std::path::Path) -> RoleD
     }
 }
 
+fn role_to_pb(r: &RoleDef) -> PbRole {
+    PbRole {
+        name: r.name.clone(),
+        emoji: r.emoji.clone(),
+        description: r.description.clone(),
+        default_provider: r.default_provider.clone(),
+        default_model: r.default_model.clone(),
+        allowed_tools: r.allowed_tools.clone(),
+        source_path: r.source.to_string_lossy().into_owned(),
+        scope: r.scope.as_str().to_string(),
+        claude_skills: r.claude_skills.clone(),
+        handoff_publishes: r.handoff_topics.publishes.clone(),
+        handoff_subscribes: r.handoff_topics.subscribes.clone(),
+        cli_command: r.cli_command.clone(),
+        kickoff: r.kickoff.clone(),
+        system_prompt: r.system_prompt.clone(),
+    }
+}
+
+/// An edit carries only what the form shows. Keep the rest of the role, and
+/// never let an empty prompt replace a written one.
+fn keep_unsent(role: &mut RoleDef, sent: &PbProposedRole, before: &RoleDef) {
+    if sent.system_prompt.trim().is_empty() { role.system_prompt = before.system_prompt.clone(); }
+    if sent.kickoff.trim().is_empty() { role.kickoff = before.kickoff.clone(); }
+    role.permissions = before.permissions.clone();
+    role.autonomy = before.autonomy.clone();
+}
+
 fn term_row_to_pb(t: &TerminalRow, alive: bool) -> PbTerminal {
     PbTerminal {
         id: t.id.clone(),
@@ -1311,6 +1383,11 @@ impl Usta for UstaSvc {
         if id.is_empty() {
             return Err(Status::invalid_argument("id required"));
         }
+        // Nobody could reach these terminals once the project is off the list.
+        let open: Vec<String> = self.db.list_terminals(Some(&id))
+            .map_err(|e| Status::internal(e.to_string()))?
+            .into_iter().map(|t| t.id).collect();
+        self.pty.close(&open).await;
         let db = self.db.clone();
         tokio::task::spawn_blocking(move || db.delete_workspace(&id))
             .await
@@ -1402,6 +1479,14 @@ impl Usta for UstaSvc {
             .find(|w| w.id == ws_id)
             .ok_or_else(|| Status::not_found(format!("workspace '{ws_id}' not found")))?;
 
+        if !r.command.trim().is_empty()
+            && !trust::command_allowed(&self.db, &workspace.id, &r.role, &r.command, &self.roles)
+        {
+            return Err(Status::failed_precondition(format!(
+                "this project's own command needs your OK first: {}", r.command.trim()
+            )));
+        }
+
         let shell = if r.shell.is_empty() {
             std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into())
         } else {
@@ -1446,14 +1531,13 @@ impl Usta for UstaSvc {
                 let lib = self.roles.with_workspace(std::path::Path::new(&workspace.path));
                 if let Some(role) = lib.get(&r.role) {
                     let brief = render_role_brief(role, &workspace.path);
-                    let rel_brief =
-                        format!(".usta/agents/{}.md", sanitize_role_name(&r.role));
-                    let abs_brief = std::path::PathBuf::from(&workspace.path).join(&rel_brief);
+                    let abs_brief = std::path::PathBuf::from(&workspace.path)
+                        .join(format!(".usta/agents/{}.md", sanitize_role_name(&r.role)));
                     if let Some(parent) = abs_brief.parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }
                     let _ = std::fs::write(&abs_brief, brief);
-                    // Rewrite: `claude [args]` -> `unset *_KEY; claude --append-system-prompt "$(cat .usta/agents/<role>.md)" [args]`
+                    // Rewrite: `claude [args]` -> `unset *_KEY; claude --append-system-prompt "$(cat <ws>/.usta/agents/<role>.md)" [args]`
                     // Unset prevents "auth conflict" warning when user has
                     // ANTHROPIC_API_KEY exported in shell rc — Pro/Max token
                     // from claude.ai login should win for CLI sessions.
@@ -1488,10 +1572,10 @@ impl Usta for UstaSvc {
                         if has_session { " --continue" } else { "" }
                     };
                     effective_command = format!(
-                        "unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; {head}{cont} --append-system-prompt \"$(cat {rel})\" {tail}",
+                        "unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; {head}{cont} --append-system-prompt \"$(cat {brief})\" {tail}",
                         head = head,
                         cont = cont,
-                        rel = rel_brief,
+                        brief = shell_quote(&abs_brief.to_string_lossy()),
                         tail = tail
                     );
                 }
@@ -1509,10 +1593,12 @@ impl Usta for UstaSvc {
                     let trimmed = effective_command.trim_start();
                     let (head, tail) = trimmed.split_once(char::is_whitespace).unwrap_or((trimmed, ""));
                     effective_command = format!(
-                        "{head} -c 'mcp_servers.usta.command=\"{wrapper}\"' {tail}",
-                        head = head,
-                        wrapper = wrapper.to_string_lossy(),
-                        tail = tail
+                        "{head} -c {cfg} {tail}",
+                        // A JSON string is a valid TOML one.
+                        cfg = shell_quote(&format!(
+                            "mcp_servers.usta.command={}",
+                            serde_json::Value::from(wrapper.to_string_lossy())
+                        )),
                     );
                 }
             }
@@ -1647,7 +1733,7 @@ impl Usta for UstaSvc {
         req: Request<CloseTerminalRequest>,
     ) -> Result<Response<Empty>, Status> {
         let id = req.into_inner().id;
-        self.pty.close(&id).await;
+        self.pty.close(std::slice::from_ref(&id)).await;
         let db = self.db.clone();
         let id2 = id.clone();
         tokio::task::spawn_blocking(move || db.close_terminal(&id2, now_ms()))
@@ -1811,21 +1897,7 @@ impl Usta for UstaSvc {
         let items = lib
             .iter()
             .filter(|r| !has_ws_roles || matches!(r.scope, usta_roles::RoleScope::Workspace))
-            .map(|r| PbRole {
-                name: r.name.clone(),
-                emoji: r.emoji.clone(),
-                description: r.description.clone(),
-                default_provider: r.default_provider.clone(),
-                default_model: r.default_model.clone(),
-                allowed_tools: r.allowed_tools.clone(),
-                source_path: r.source.to_string_lossy().into_owned(),
-                scope: r.scope.as_str().to_string(),
-                claude_skills: r.claude_skills.clone(),
-                handoff_publishes: r.handoff_topics.publishes.clone(),
-                handoff_subscribes: r.handoff_topics.subscribes.clone(),
-                cli_command: r.cli_command.clone(),
-                kickoff: r.kickoff.clone(),
-            })
+            .map(role_to_pb)
             .collect();
         Ok(Response::new(RoleList { items }))
     }
@@ -1840,7 +1912,7 @@ impl Usta for UstaSvc {
         let lib = self.effective_roles(&r.workspace_id).await?;
         let role = lib
             .get(&r.role_name)
-            .cloned()
+            .map(|x| trust::as_allowed(&self.db, &r.workspace_id, x))
             .ok_or_else(|| Status::not_found(format!("role '{}' not found", r.role_name)))?;
 
         let provider_name = if r.provider.is_empty() { role.default_provider.clone() } else { r.provider };
@@ -2179,6 +2251,7 @@ impl Usta for UstaSvc {
                 .map_err(|e| Status::internal(format!("write role: {e}")))?;
             written.push(path.to_string_lossy().into_owned());
         }
+        self.close_terminals_of(&ws.id, |role| !analysis.team.iter().any(|r| r.name == role)).await;
 
         Ok(Response::new(ApplyTeamResponse {
             analysis: Some(PbAnalysis {
@@ -2230,26 +2303,30 @@ impl Usta for UstaSvc {
         let roles_dir = std::path::PathBuf::from(&ws.path).join(".usta").join("roles");
         std::fs::create_dir_all(&roles_dir)
             .map_err(|e| Status::internal(format!("mkdir: {e}")))?;
-        let mut lib = (*self.roles).clone();
-        let role = role_from_proposed(&pr, &roles_dir);
+        let mut lib = self.roles.with_workspace(std::path::Path::new(&ws.path));
+        let mut role = role_from_proposed(&pr, &roles_dir);
+        let before = lib.get(&pr.name).cloned();
+        if let Some(b) = &before { keep_unsent(&mut role, &pr, b); }
         let path = lib.write_role(&roles_dir, &role)
             .map_err(|e| Status::internal(format!("write role: {e}")))?;
+        // The old version may sit in a file of another name; two files for one
+        // role would make it a matter of luck which one counts.
+        if let Some(b) = &before {
+            if b.scope == usta_roles::RoleScope::Workspace && b.source != path
+                && std::fs::canonicalize(&b.source).ok() != std::fs::canonicalize(&path).ok() {
+                let _ = std::fs::remove_file(&b.source);
+            }
+        }
+        // A command the user just typed needs no second question. One that was
+        // already in the project's file does: they may not have noticed it.
+        let cmd = role.cli_command.trim();
+        if !cmd.is_empty() && before.as_ref().map(|b| b.cli_command.trim()) != Some(cmd) {
+            self.db.approve(&ws.id, &role.name, trust::COMMAND, cmd, now_ms())
+                .map_err(|e| Status::internal(e.to_string()))?;
+        }
+        role.source = path.clone();
         Ok(Response::new(AddRoleResponse {
-            role: Some(PbRole {
-                name: role.name.clone(),
-                emoji: role.emoji.clone(),
-                description: role.description.clone(),
-                default_provider: role.default_provider.clone(),
-                default_model: role.default_model.clone(),
-                allowed_tools: role.allowed_tools.clone(),
-                source_path: path.to_string_lossy().into_owned(),
-                scope: "workspace".into(),
-                claude_skills: role.claude_skills.clone(),
-                handoff_publishes: role.handoff_topics.publishes.clone(),
-                handoff_subscribes: role.handoff_topics.subscribes.clone(),
-                cli_command: role.cli_command.clone(),
-                kickoff: role.kickoff.clone(),
-            }),
+            role: Some(role_to_pb(&role)),
             written_path: path.to_string_lossy().into_owned(),
         }))
     }
@@ -2275,6 +2352,7 @@ impl Usta for UstaSvc {
             let p = roles_dir.join(format!("{name}.{ext}"));
             let _ = std::fs::remove_file(&p);
         }
+        self.close_terminals_of(&ws.id, |role| role == name).await;
         Ok(Response::new(Empty {}))
     }
 
@@ -2571,24 +2649,38 @@ impl Usta for UstaSvc {
             role.source = std::path::PathBuf::new();
             let path = lib.write_role(&roles_dir, &role)
                 .map_err(|e| Status::internal(format!("write role {}: {e}", role.name)))?;
-            out.push(PbRole {
-                name: role.name.clone(),
-                emoji: role.emoji.clone(),
-                description: role.description.clone(),
-                default_provider: role.default_provider.clone(),
-                default_model: role.default_model.clone(),
-                allowed_tools: role.allowed_tools.clone(),
-                source_path: path.to_string_lossy().into_owned(),
-                scope: "workspace".into(),
-                claude_skills: role.claude_skills.clone(),
-                handoff_publishes: role.handoff_topics.publishes.clone(),
-                handoff_subscribes: role.handoff_topics.subscribes.clone(),
-                cli_command: role.cli_command.clone(),
-                kickoff: role.kickoff.clone(),
-            });
+            role.source = path;
+            role.scope = usta_roles::RoleScope::Workspace;
+            out.push(role_to_pb(&role));
+        }
+        if r.replace {
+            self.close_terminals_of(&ws.id, |role| !out.iter().any(|r| r.name == role)).await;
         }
         tracing::info!(n = out.len(), ws = %ws.path, "team template imported");
         Ok(Response::new(ImportTeamResponse { roles: out }))
+    }
+
+    async fn review_team(
+        &self,
+        req: Request<ReviewTeamRequest>,
+    ) -> Result<Response<TeamReview>, Status> {
+        let ws_id = req.into_inner().workspace_id;
+        let lib = self.effective_roles(&ws_id).await?;
+        let items = trust::pending(&self.db, &ws_id, &lib)
+            .into_iter()
+            .map(|i| TeamReviewItem { role: i.role, kind: i.kind.into(), text: i.text })
+            .collect();
+        Ok(Response::new(TeamReview { workspace_id: ws_id, items }))
+    }
+
+    async fn approve_team(&self, req: Request<TeamReview>) -> Result<Response<Empty>, Status> {
+        let r = req.into_inner();
+        for i in &r.items {
+            info!(ws = %r.workspace_id, role = %i.role, kind = %i.kind, text = %i.text, "allowed by the user");
+            self.db.approve(&r.workspace_id, &i.role, &i.kind, &i.text, now_ms())
+                .map_err(|e| Status::internal(e.to_string()))?;
+        }
+        Ok(Response::new(Empty {}))
     }
 
     async fn merge_role_branch(
@@ -2606,35 +2698,9 @@ impl Usta for UstaSvc {
             .map_err(|e| Status::internal(e.to_string()))?;
         let ws = workspaces.into_iter().find(|w| w.id == ws_id)
             .ok_or_else(|| Status::not_found(format!("workspace '{}' not found", r.workspace_id)))?;
-        let safe: String = r.role.chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
-            .collect();
-        let branch = format!("usta/{safe}");
-        let ws_path = ws.path.clone();
+        let safe = sanitize_role_name(&r.role);
         let (ok, output) = tokio::task::spawn_blocking(move || {
-            let git = |args: &[&str]| std::process::Command::new("git")
-                .arg("-C").arg(&ws_path).args(args).output();
-            // Commit any pending work in the role's worktree first, so the
-            // merge picks up everything the agent wrote.
-            let wt = std::path::Path::new(&ws_path).join(".usta/worktrees").join(&safe);
-            if wt.join(".git").exists() {
-                let gitw = |args: &[&str]| std::process::Command::new("git")
-                    .arg("-C").arg(&wt).args(args).output();
-                let _ = gitw(&["add", "-A"]);
-                let _ = gitw(&["commit", "-m", &format!("wip(@{safe}): auto-commit before merge")]);
-            }
-            match git(&["merge", "--no-ff", &branch, "-m", &format!("merge @{safe}'s branch ({branch})")]) {
-                Ok(o) => {
-                    let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
-                    text.push_str(&String::from_utf8_lossy(&o.stderr));
-                    if !o.status.success() {
-                        // Leave the tree clean rather than half-merged.
-                        let _ = git(&["merge", "--abort"]);
-                    }
-                    (o.status.success(), text)
-                }
-                Err(e) => (false, format!("git unavailable: {e}")),
-            }
+            merge::merge_role(std::path::Path::new(&ws.path), &safe)
         }).await.unwrap_or((false, "merge task panicked".into()));
         Ok(Response::new(MergeRoleBranchResponse { ok, output }))
     }
@@ -3267,6 +3333,8 @@ async fn main() -> anyhow::Result<()> {
 
     info!(socket = %socket_path.display(), "ustad listening");
 
+    db.close_stale_terminals(now_ms()).context("close stale terminals")?;
+
     let roles = RoleLibrary::load_defaults();
     info!(count = roles.len(), "roles loaded");
 
@@ -3286,6 +3354,23 @@ async fn main() -> anyhow::Result<()> {
     // after finishing work but forgot to call publish_event via MCP.
     spawn_idle_watcher(svc.db.clone(), svc.roles.clone(), svc.providers.clone());
 
+    // Agents must not outlive the daemon: nothing could show or stop them, and
+    // they would go on spending tokens.
+    let (pty, db) = (svc.pty.clone(), svc.db.clone());
+    let sock = socket_path.clone();
+    let mut term = signal(SignalKind::terminate())?;
+    let mut int = signal(SignalKind::interrupt())?;
+    let mut hup = signal(SignalKind::hangup())?;
+    tokio::spawn(async move {
+        tokio::select! { _ = term.recv() => {} _ = int.recv() => {} _ = hup.recv() => {} }
+        info!("stopping: ending all agents");
+        let _ = db.close_stale_terminals(now_ms());
+        pty.close_all().await;
+        let _ = tokio::task::spawn_blocking(usta_core::pty::end_own_children).await;
+        let _ = std::fs::remove_file(&sock);
+        std::process::exit(0);
+    });
+
     if let Err(e) = Server::builder()
         .add_service(UstaServer::new(svc))
         .serve_with_incoming(stream)
@@ -3295,4 +3380,46 @@ async fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_usta_is_pre_approved() {
+        // New project, and one set up by an earlier version that Claude Code
+        // has since added permissions to.
+        assert_eq!(allow_only_usta(json!({}), true), json!({"enabledMcpjsonServers": ["usta"]}));
+        assert_eq!(
+            allow_only_usta(json!({"enableAllProjectMcpServers": true, "permissions": {"allow": ["x"]}}), true),
+            json!({"enabledMcpjsonServers": ["usta"], "permissions": {"allow": ["x"]}})
+        );
+        // The user's own choices stay.
+        let own = json!({"enableAllProjectMcpServers": true, "enabledMcpjsonServers": ["usta", "db"]});
+        assert_eq!(allow_only_usta(own.clone(), true), own);
+        // A server that only borrows our name is not approved.
+        assert_eq!(
+            allow_only_usta(json!({"enabledMcpjsonServers": ["usta", "db"]}), false),
+            json!({"enabledMcpjsonServers": ["db"]})
+        );
+    }
+
+    #[test]
+    fn an_edit_keeps_what_the_form_does_not_send() {
+        let before: RoleDef = serde_yaml::from_str(
+            "name: qa\nsystem_prompt: long and careful\ndefault_model: m\nkickoff: go\nautonomy: auto\npermissions: {exec: deny}",
+        ).unwrap();
+        let edit = |prompt: &str| {
+            let sent = PbProposedRole { name: "qa".into(), system_prompt: prompt.into(), ..Default::default() };
+            let mut r = role_from_proposed(&sent, std::path::Path::new("/tmp"));
+            keep_unsent(&mut r, &sent, &before);
+            r
+        };
+        let r = edit("");
+        assert_eq!((r.system_prompt.as_str(), r.kickoff.as_str(), r.autonomy.as_str()), ("long and careful", "go", "auto"));
+        assert_eq!(r.permissions.exec, Some(usta_roles::Permission::Deny));
+        assert_eq!(edit("new").system_prompt, "new");
+    }
 }

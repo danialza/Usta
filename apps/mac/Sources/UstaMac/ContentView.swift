@@ -94,8 +94,9 @@ struct ContentView: View {
                             onRemove: {
                                 let id = ws.id
                                 Task {
-                                    await client.closeWorkspace(id: id)
                                     if selection?.id == id { selection = nil }
+                                    await client.closeWorkspace(id: id)
+                                    ProjectState.forget(id)
                                 }
                             }
                         )
@@ -147,7 +148,9 @@ struct ContentView: View {
     @ViewBuilder
     private var detail: some View {
         if let ws = selection {
-            WorkspaceDetailView(ws: ws)
+            // A fresh view per project: kept views would carry one project's
+            // terminals and team into the next. See ProjectState.
+            WorkspaceDetailView(ws: ws).id(ws.id)
         } else {
             VStack(spacing: 14) {
                 Image(systemName: "rectangle.3.group.bubble")
@@ -364,13 +367,18 @@ struct WorkspaceDetailView: View {
     @State private var grillMoreLoading: Bool = false
     @State private var grillMoreQs: [Usta_V1_GrillQuestion] = []
     @State private var grillMoreAns: [String: String] = [:]
-    @StateObject private var bus = WorkspaceBus()
+    @ObservedObject private var bus: WorkspaceBus
     @StateObject private var budget: BudgetGuard
     @StateObject private var rate = RateLimitModel()
-    @StateObject private var termCache = TerminalSessionCache()
+    private let termCache: TerminalSessionCache
+    // Commands from the project's files that need an OK
+    @State private var showReview = false
+    @State private var runCommand: PreviewRunner.Plan? = nil
 
     init(ws: Usta_V1_Workspace) {
         self.ws = ws
+        bus = ProjectState.of(ws.id).bus
+        termCache = ProjectState.of(ws.id).terminals
         _budget = StateObject(wrappedValue: BudgetGuard(workspaceID: ws.id))
     }
 
@@ -379,6 +387,7 @@ struct WorkspaceDetailView: View {
             VStack(spacing: 0) {
                 header
                 BudgetBanner(guardModel: budget) { showCosts = true }
+                CommandReviewBanner(bus: bus) { showReview = true }
                 Divider().overlay(UstaTheme.border)
                 switch mode {
                 case .assistants:
@@ -411,14 +420,17 @@ struct WorkspaceDetailView: View {
             ToastStack().environmentObject(bus)
         }
         // Run/Open buttons focus a single pane full-screen — no auto-send.
-        .onReceive(NotificationCenter.default.publisher(for: .ustaFocusRole)) { note in
+        .onReceive(bus.notes.publisher(for: .ustaReviewCommands)) { _ in showReview = true }
+        .onReceive(bus.notes.publisher(for: .ustaRolesChanged)) { _ in Task { await reloadRoles() } }
+        .onReceive(bus.notes.publisher(for: .ustaFocusRole)) { note in
             guard let name = note.object as? String,
                   let r = roles.first(where: { $0.name == name }) else { return }
             selectedRole = r
             mode = .assistants   // graph/terminal taps land on the live pane
         }
         .task(id: ws.id) {
-            roles = await client.listRoles(workspaceID: ws.id)
+            await reloadRoles()
+            if !bus.review.isEmpty { showReview = true }
             bus.start(workspaceID: ws.id, client: client, roles: roles)
             budget.start(client: client) { level, spent, cap in
                 if level == 2 {
@@ -433,7 +445,26 @@ struct WorkspaceDetailView: View {
                 bus.toast(kind: .info, title: "Anthropic rate limit", body: msg)
             }
         }
-        .onDisappear { bus.stop(); rate.stop(); budget.stop() }
+        .onDisappear {
+            bus.stop(); rate.stop(); budget.stop()
+            termCache.suspendAll(); grid.detach()
+        }
+        .sheet(isPresented: $showReview) {
+            CommandReviewSheet(projectName: ws.name, bus: bus) { items in
+                Task {
+                    await client.approveTeam(workspaceID: ws.id, items: items)
+                    await bus.loadReview(workspaceID: ws.id, client: client)
+                }
+            }
+        }
+        .alert("Run this project?", isPresented: Binding(
+            get: { runCommand != nil }, set: { if !$0 { runCommand = nil } }
+        ), presenting: runCommand) { plan in
+            Button("Run in Terminal") { PreviewRunner.allow(plan, workspaceID: ws.id); PreviewRunner.run(plan) }
+            Button("Cancel", role: .cancel) {}
+        } message: { plan in
+            Text("This runs code from the project on your Mac:\n\n\(CommandReviewSheet.visible(plan.shown))\n\nUsta asks again if it changes.")
+        }
         .alert("Import team template?", isPresented: Binding(
             get: { importConfirmYaml != nil },
             set: { if !$0 { importConfirmYaml = nil } }
@@ -493,13 +524,20 @@ struct WorkspaceDetailView: View {
         .sheet(isPresented: $showAddRole) {
             RoleEditor(onSave: { newRole in
                 Task {
-                    if let added = await client.addRole(workspaceID: ws.id, role: newRole) {
-                        roles.append(added)
-                    }
+                    _ = await client.addRole(workspaceID: ws.id, role: newRole)
+                    await reloadRoles()
                 }
             })
         }
         .sheet(isPresented: $showGrillMore) { grillMoreSheet }
+    }
+
+    /// The team, and what it wants to run, always together.
+    private func reloadRoles() async {
+        let fresh = await client.listRoles(workspaceID: ws.id)
+        await bus.loadReview(workspaceID: ws.id, client: client)
+        roles = fresh
+        bus.updateRoles(fresh)
     }
 
     // MARK: Workshop grill
@@ -617,13 +655,12 @@ struct WorkspaceDetailView: View {
         bus.toast(kind: .info, title: "Refining…",
                   body: "PM is updating affected roles' tasks.")
         if let plan = await client.orchestrateFeature(workspaceID: ws.id, featureText: text, attachments: featureAttachments) {
-            roles = await client.listRoles(workspaceID: ws.id)
-            bus.updateRoles(roles)
+            await reloadRoles()
             bus.resetAutoRegenGuards()
             bus.setOrchestrationOrder(plan.roles.map { $0.name })
             bus.refreshNow(workspaceID: ws.id)
             for r in plan.roles {
-                NotificationCenter.default.post(name: .ustaResetKickoff, object: r.name)
+                bus.notes.post(name: .ustaResetKickoff, object: r.name)
             }
             let names = plan.roles.map { "@\($0.name)" }.joined(separator: ", ")
             bus.toast(kind: .ready,
@@ -771,14 +808,13 @@ struct WorkspaceDetailView: View {
                       body: "PM is deciding which roles act and writing tasks.")
             if let plan = await client.orchestrateFeature(workspaceID: ws.id, featureText: text, attachments: featureAttachments) {
                 // Reload roles so updated kickoff yamls land in UI
-                roles = await client.listRoles(workspaceID: ws.id)
-                bus.updateRoles(roles)
+                await reloadRoles()
                 bus.resetAutoRegenGuards()   // allow re-fire for re-opened roles
                 bus.setOrchestrationOrder(plan.roles.map { $0.name })
                 bus.refreshNow(workspaceID: ws.id)
                 // Wake each affected pane with new banner
                 for r in plan.roles {
-                    NotificationCenter.default.post(name: .ustaResetKickoff, object: r.name)
+                    bus.notes.post(name: .ustaResetKickoff, object: r.name)
                 }
                 let names = plan.roles.map { "@\($0.name)" }.joined(separator: ", ")
                 bus.toast(kind: .ready,
@@ -927,6 +963,10 @@ struct WorkspaceDetailView: View {
                 Task {
                     await client.deleteRole(workspaceID: ws.id, name: name)
                     roles.removeAll { $0.name == name }
+                    termCache.session(for: name)?.stop()
+                    termCache.drop(role: name)
+                    ProjectState.of(ws.id).panes.drop(role: name)
+                    await reloadRoles()
                     if selectedRole?.name == name { selectedRole = nil }
                 }
             } label: { Label("Delete role", systemImage: "trash") }
@@ -976,7 +1016,7 @@ struct WorkspaceDetailView: View {
     }
 
     private func setAllCLI(_ provider: String) {
-        NotificationCenter.default.post(name: .ustaSetAllCLI, object: provider)
+        bus.notes.post(name: .ustaSetAllCLI, object: provider)
         bus.toast(kind: .info, title: "Switching CLIs",
                   body: "All roles → \(provider). Relaunching terminals…")
     }
@@ -1008,7 +1048,7 @@ struct WorkspaceDetailView: View {
             let tail = r.output.split(separator: "\n").suffix(4).joined(separator: "\n")
             templateStatus = r.ok
                 ? "Merged @\(name)'s branch.\n\(tail)"
-                : "Merge failed (aborted, tree left clean):\n\(tail)"
+                : "@\(name)'s branch was not merged. Your own files are as they were.\n\(tail)"
         }
     }
 
@@ -1050,9 +1090,9 @@ struct WorkspaceDetailView: View {
                 templateStatus = client.lastError ?? "import failed"
                 return
             }
-            roles = await client.listRoles(workspaceID: ws.id)
-            bus.updateRoles(roles)
-            templateStatus = "Imported \(imported.count) roles"
+            await reloadRoles()
+            // One question at a time: what the new team wants to run comes first.
+            if bus.review.isEmpty { templateStatus = "Imported \(imported.count) roles" } else { showReview = true }
         }
     }
 
@@ -1062,12 +1102,12 @@ struct WorkspaceDetailView: View {
             RateLimitChip(model: rate)
             BudgetChip(guardModel: budget)
             tbBtn("Run App", "play.rectangle.fill", compact: compact) {
-                PreviewRunner.run(at: ws.path)
+                let plan = PreviewRunner.plan(at: ws.path)
+                if PreviewRunner.isAllowed(plan, workspaceID: ws.id) { PreviewRunner.run(plan) } else { runCommand = plan }
             }
             tbBtn("Refresh", "arrow.clockwise", compact: compact) {
                 Task {
-                    roles = await client.listRoles(workspaceID: ws.id)
-                    bus.updateRoles(roles)
+                    await reloadRoles()
                     bus.refreshNow(workspaceID: ws.id)
                 }
             }
@@ -1261,7 +1301,7 @@ struct WorkspaceDetailView: View {
         defer { applyInFlight = false }
         if let resp = await client.applyTeam(workspaceID: ws.id) {
             applyResult = "wrote \(resp.writtenPaths.count) role file(s)"
-            roles = await client.listRoles(workspaceID: ws.id)
+            await reloadRoles()
         } else if let e = client.lastError {
             applyResult = e
         }
@@ -1281,9 +1321,15 @@ struct WorkspaceDetailView: View {
         startingTeam = true
         defer { startingTeam = false }
         let ordered = topoSorted(roles)
-        for r in ordered {
+        for (i, r) in ordered.enumerated() {
             guard !r.kickoff.isEmpty else { continue }
-            NotificationCenter.default.post(
+            guard bus.isOnScreen else {
+                bus.toast(kind: .info, title: "Start Team stopped in \(ws.name)",
+                          body: "You left the project. Not started yet: "
+                              + ordered[i...].map { "@\($0.name)" }.joined(separator: ", "))
+                return
+            }
+            bus.notes.post(
                 name: .ustaKickoffRole,
                 object: r.name
             )

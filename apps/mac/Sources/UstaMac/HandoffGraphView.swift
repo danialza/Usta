@@ -124,7 +124,7 @@ struct HandoffGraphView: View {
                 .clipShape(Capsule())
         }
         .onTapGesture {
-            NotificationCenter.default.post(name: .ustaFocusRole, object: n.id)
+            bus.notes.post(name: .ustaFocusRole, object: n.id)
         }
         .help("Open @\(n.id)")
     }
