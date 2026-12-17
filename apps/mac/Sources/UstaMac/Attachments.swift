@@ -176,13 +176,14 @@ enum AttachmentLoader {
         return out
     }
 
-    /// On-device transcription — no API key, no upload.
+    /// Transcribe a recording. On this Mac when the language is installed,
+    /// else through Apple's speech service. No API key either way.
     private static func transcribe(url: URL) async -> String {
         guard await requestSpeechAuth() else { return "" }
         guard let rec = SFSpeechRecognizer(locale: Locale(identifier: "en-US")), rec.isAvailable
         else { return "" }
         let req = SFSpeechURLRecognitionRequest(url: url)
-        req.requiresOnDeviceRecognition = false
+        req.requiresOnDeviceRecognition = rec.supportsOnDeviceRecognition
         return await withCheckedContinuation { cont in
             var resumed = false
             rec.recognitionTask(with: req) { result, error in
@@ -196,6 +197,10 @@ enum AttachmentLoader {
                 }
             }
         }
+    }
+
+    static func requestMicrophone() async -> Bool {
+        await AVCaptureDevice.requestAccess(for: .audio)
     }
 
     static func requestSpeechAuth() async -> Bool {
@@ -357,8 +362,8 @@ struct AttachmentBar: View {
 
 // MARK: - Dictation
 
-/// Push-to-talk dictation into a text binding. On-device where the OS
-/// supports it; no API key either way.
+/// Dictation into a text binding. On this Mac where the OS supports it;
+/// no API key either way.
 @MainActor
 final class DictationModel: ObservableObject {
     @Published var recording = false
@@ -370,15 +375,44 @@ final class DictationModel: ObservableObject {
     /// Text already in the field when recording started — the transcript is
     /// appended to it so dictation never eats what the user typed.
     private var prefix = ""
+    /// Waiting for a permission answer: a second click must not start twice.
+    private var starting = false
 
     func toggle(into binding: Binding<String>) {
         recording ? stop() : start(into: binding)
     }
 
+    /// The tap runs on an audio thread. Built in a nonisolated function, or
+    /// Swift takes the closure for main-actor code and stops the app when the
+    /// audio thread calls it.
+    private nonisolated static func tap(
+        into req: SFSpeechAudioBufferRecognitionRequest
+    ) -> AVAudioNodeTapBlock {
+        { buffer, _ in req.append(buffer) }
+    }
+
+    /// Same for the recogniser's answers: hop to the main actor with plain values.
+    private nonisolated static func results(
+        _ handle: @escaping @MainActor @Sendable (_ text: String?, _ ended: Bool) -> Void
+    ) -> @Sendable (SFSpeechRecognitionResult?, Error?) -> Void {
+        { result, err in
+            let text = result?.bestTranscription.formattedString
+            let ended = err != nil || (result?.isFinal ?? false)
+            Task { @MainActor in handle(text, ended) }
+        }
+    }
+
     private func start(into binding: Binding<String>) {
+        guard !starting else { return }
+        starting = true
         Task {
+            defer { starting = false }
+            guard await AttachmentLoader.requestMicrophone() else {
+                error = "Usta can't use the microphone. Turn it on in System Settings › Privacy & Security › Microphone."
+                return
+            }
             guard await AttachmentLoader.requestSpeechAuth() else {
-                error = "Speech recognition permission denied — enable it in System Settings › Privacy."
+                error = "Usta can't use speech recognition. Turn it on in System Settings › Privacy & Security › Speech Recognition."
                 return
             }
             guard let rec = SFSpeechRecognizer(locale: Locale.current) ?? SFSpeechRecognizer(),
@@ -389,31 +423,36 @@ final class DictationModel: ObservableObject {
             prefix = binding.wrappedValue
             let req = SFSpeechAudioBufferRecognitionRequest()
             req.shouldReportPartialResults = true
-            request = req
+            req.requiresOnDeviceRecognition = rec.supportsOnDeviceRecognition
 
             let input = engine.inputNode
-            input.removeTap(onBus: 0)
-            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buf, _ in
-                req.append(buf)
+            let format = input.outputFormat(forBus: 0)
+            // No input device gives an empty format, and a tap on that throws
+            // an Objective-C exception Swift can't catch.
+            guard format.sampleRate > 0, format.channelCount > 0 else {
+                error = "No microphone found."
+                return
             }
+            request = req
+            input.removeTap(onBus: 0)
+            input.installTap(onBus: 0, bufferSize: 1024, format: format, block: Self.tap(into: req))
             engine.prepare()
             do { try engine.start() } catch {
+                input.removeTap(onBus: 0)
+                request = nil
                 self.error = "Microphone unavailable: \(error.localizedDescription)"
                 return
             }
             recording = true
-            task = rec.recognitionTask(with: req) { [weak self] result, err in
-                guard let self else { return }
-                if let result {
-                    let spoken = result.bestTranscription.formattedString
-                    let joined = self.prefix.isEmpty ? spoken
-                        : self.prefix.trimmingCharacters(in: .whitespacesAndNewlines) + " " + spoken
-                    Task { @MainActor in binding.wrappedValue = joined }
+            task = rec.recognitionTask(with: req, resultHandler: Self.results { [weak self] text, ended in
+                // Ignore answers that arrive after stop or from an older take.
+                guard let self, self.recording, self.request === req else { return }
+                if let text, !text.isEmpty {
+                    binding.wrappedValue = self.prefix.isEmpty ? text
+                        : self.prefix.trimmingCharacters(in: .whitespacesAndNewlines) + " " + text
                 }
-                if err != nil || (result?.isFinal ?? false) {
-                    Task { @MainActor in self.stop() }
-                }
-            }
+                if ended { self.stop() }
+            })
         }
     }
 
