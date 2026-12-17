@@ -290,6 +290,16 @@ fn end_processes(mut pids: Vec<i32>) {
         if pids.is_empty() { return; }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    // They may have started more since the list was made. A stopped process
+    // can't start another, so stop them until the list no longer grows.
+    let mut stopped = 0;
+    while stopped < pids.len() {
+        for p in &pids[stopped..] {
+            let _ = kill(Pid::from_raw(*p), Signal::SIGSTOP);
+        }
+        stopped = pids.len();
+        add_descendants(&mut pids, &process_table());
+    }
     for p in pids {
         let _ = kill(Pid::from_raw(p), Signal::SIGKILL);
     }
@@ -316,29 +326,44 @@ mod tests {
         std::process::Command::new("/usr/bin/pgrep").args(["-f", marker]).output().unwrap().status.success()
     }
 
-    /// An agent that ignores polite signals and started a command in a
-    /// session of its own: closing the terminal must end both.
-    #[tokio::test]
-    async fn close_ends_the_agent_and_what_it_started() {
-        let secs = 40_000 + std::process::id() % 10_000;
+    /// An agent that ignores polite signals and starts a command in a session
+    /// of its own, `delay` seconds in: closing the terminal must end both.
+    async fn close_ends_both(n: u32, delay: f32) {
+        let secs = n * 10_000 + std::process::id() % 10_000;
         let (agent, child) = (format!("sleep {secs}1"), format!("sleep {secs}2"));
         let m = PtyManager::new();
         m.create(TerminalSpec {
             id: "t".into(), shell: "/bin/sh".into(), cwd: "/tmp".into(), cols: 80, rows: 24,
             command: Some(format!(
-                "trap '' HUP TERM; perl -e 'use POSIX; fork ? wait : (setsid, exec qw({child}))' & {agent}; true"
+                "trap '' HUP TERM; perl -e 'use POSIX; select undef, undef, undef, {delay}; \
+                 fork ? wait : (setsid, exec qw({child}))' & {agent}; true"
             )),
             extra_env: vec![],
         }).await.unwrap();
-        for _ in 0..60 {
+        // The perl line names the child's command, so `child` matches from the
+        // moment perl runs, before it has forked.
+        for _ in 0..200 {
             if runs(&agent) && runs(&child) { break; }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         assert!(runs(&agent) && runs(&child));
         m.close(&["t".into()]).await;
         assert!(m.get("t").await.is_none());
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        for _ in 0..40 {
+            if !runs(&agent) && !runs(&child) { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
         assert!(!runs(&agent), "agent still runs");
         assert!(!runs(&child), "its command still runs");
+    }
+
+    #[tokio::test]
+    async fn close_ends_the_agent_and_what_it_started() {
+        close_ends_both(4, 0.0).await;
+    }
+
+    #[tokio::test]
+    async fn close_ends_what_starts_while_closing() {
+        close_ends_both(5, 1.0).await;
     }
 }
