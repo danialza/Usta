@@ -102,21 +102,27 @@ enum DaemonSpawner {
         try? FileManager.default.moveItem(at: url, to: rotated)
     }
 
-    /// Best-effort: kill any ustad process bound to `socket`, then remove
-    /// the socket file so a fresh spawn can bind. We pkill by full arg match
-    /// so we don't touch unrelated daemons.
+    /// Stop any ustad process bound to `socket` and wait until it is gone, so
+    /// a fresh spawn can bind. The daemon ends its agents first, which can take
+    /// a few seconds. Matches the full arguments, so unrelated daemons stay.
     static func stopByProbe(socket: String) {
-        // pkill -f "ustad --socket <path>" — matches the daemon launched
-        // by either this app or a previous run.
-        let task = Process()
-        task.launchPath = "/usr/bin/pkill"
-        task.arguments = ["-f", "ustad --socket \(socket)"]
-        task.standardOutput = FileHandle.nullDevice
-        task.standardError = FileHandle.nullDevice
-        try? task.run()
-        task.waitUntilExit()
-        // give it ~250ms to release the socket
-        Thread.sleep(forTimeInterval: 0.25)
+        let match = "ustad --socket \(NSRegularExpression.escapedPattern(for: socket))"
+        @discardableResult func run(_ tool: String, _ args: [String]) -> Bool {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/usr/bin/\(tool)")
+            task.arguments = args + ["-f", match]
+            task.standardOutput = FileHandle.nullDevice
+            task.standardError = FileHandle.nullDevice
+            guard (try? task.run()) != nil else { return false }
+            task.waitUntilExit()
+            return task.terminationStatus == 0
+        }
+        run("pkill", [])
+        for _ in 0..<80 {
+            if !run("pgrep", []) { break }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        run("pkill", ["-9"])
         if FileManager.default.fileExists(atPath: socket) {
             try? FileManager.default.removeItem(atPath: socket)
         }

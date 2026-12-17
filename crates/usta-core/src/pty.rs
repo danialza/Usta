@@ -1,6 +1,7 @@
 //! Pty manager. Each terminal owns a portable_pty Master, a blocking reader
 //! thread, and a blocking writer thread, bridged to async via tokio mpsc.
 
+use nix::{sys::signal::{kill, Signal}, unistd::{getsid, Pid}};
 use portable_pty::{CommandBuilder, NativePtySystem, PtySize, PtySystem};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -41,6 +42,11 @@ pub struct Terminal {
     /// Last ~256KB of output, replayed on each new attach so reattach
     /// after UI navigation shows history (pending prompts, output etc).
     scrollback: Arc<std::sync::Mutex<Vec<u8>>>,
+    /// The process started in this pty. It leads its own session.
+    pid: Option<i32>,
+    /// Set once that process has been reaped: from then on macOS may give its
+    /// pid to a stranger, so it must not be signalled any more.
+    reaped: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Terminal {
@@ -122,6 +128,8 @@ impl PtyManager {
         }
 
         let mut child = pair.slave.spawn_command(cmd).map_err(|e| anyhow::anyhow!(e))?;
+        let pid = child.process_id().map(|p| p as i32);
+        let reaped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // slave is owned by child via fd; we drop ours
         drop(pair.slave);
 
@@ -180,10 +188,12 @@ impl PtyManager {
 
         // Wait-thread: reap child to mark closed.
         let closed_c = closed.clone();
+        let reaped_c = reaped.clone();
         std::thread::Builder::new()
             .name(format!("pty-wait-{}", spec.id))
             .spawn(move || {
                 let _ = child.wait();
+                reaped_c.store(true, std::sync::atomic::Ordering::SeqCst);
                 closed_c.store(true, std::sync::atomic::Ordering::Relaxed);
             })?;
 
@@ -194,6 +204,8 @@ impl PtyManager {
             master: Arc::new(Mutex::new(master)),
             closed,
             scrollback,
+            pid,
+            reaped,
         });
         self.terms.lock().await.insert(spec.id.clone(), term.clone());
         Ok(term)
@@ -207,12 +219,126 @@ impl PtyManager {
         self.terms.lock().await.values().cloned().collect()
     }
 
-    pub async fn close(&self, id: &str) -> bool {
-        let mut map = self.terms.lock().await;
-        map.remove(id).is_some()
+    /// Close terminals and end everything that runs in them.
+    pub async fn close(&self, ids: &[String]) {
+        let gone: Vec<_> = {
+            let mut map = self.terms.lock().await;
+            ids.iter().filter_map(|id| map.remove(id)).collect()
+        };
+        let _ = tokio::task::spawn_blocking(move || {
+            let roots: Vec<i32> = gone.iter()
+                .filter(|t| !t.reaped.load(std::sync::atomic::Ordering::SeqCst))
+                .filter_map(|t| t.pid)
+                .collect();
+            if roots.is_empty() { return; }
+            let table = process_table();
+            // The whole session too: a command left in the background may no
+            // longer have the agent as its parent.
+            let mut pids = roots.clone();
+            pids.extend(table.iter().map(|(pid, _)| *pid).filter(|p| {
+                !roots.contains(p)
+                    && getsid(Some(Pid::from_raw(*p))).is_ok_and(|s| roots.contains(&s.as_raw()))
+            }));
+            add_descendants(&mut pids, &table);
+            end_processes(pids);
+        }).await;
     }
+
+    pub async fn close_all(&self) {
+        let ids: Vec<String> = self.terms.lock().await.keys().cloned().collect();
+        self.close(&ids).await;
+    }
+}
+
+/// (pid, parent pid) of everything running.
+fn process_table() -> Vec<(i32, i32)> {
+    let Ok(out) = std::process::Command::new("/bin/ps").args(["-axo", "pid=,ppid="]).output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace().map(|w| w.parse::<i32>());
+            Some((w.next()?.ok()?, w.next()?.ok()?))
+        })
+        .collect()
+}
+
+/// Add the children of `pids`, and theirs. Agents put their own commands in
+/// separate process groups, so a signal to the terminal's group misses them.
+fn add_descendants(pids: &mut Vec<i32>, table: &[(i32, i32)]) {
+    let mut next = 0;
+    while next < pids.len() {
+        let parent = pids[next];
+        for (pid, _) in table.iter().filter(|(_, pp)| *pp == parent) {
+            if !pids.contains(pid) { pids.push(*pid); }
+        }
+        next += 1;
+    }
+}
+
+/// Ask processes to stop, give them two seconds, then force what is left.
+fn end_processes(mut pids: Vec<i32>) {
+    let alive = |p: &i32| kill(Pid::from_raw(*p), None).is_ok();
+    for p in &pids {
+        // An interactive shell ignores TERM but not HUP.
+        let _ = kill(Pid::from_raw(*p), Signal::SIGHUP);
+        let _ = kill(Pid::from_raw(*p), Signal::SIGTERM);
+    }
+    for _ in 0..40 {
+        pids.retain(alive);
+        if pids.is_empty() { return; }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    for p in pids {
+        let _ = kill(Pid::from_raw(p), Signal::SIGKILL);
+    }
+}
+
+/// End everything this process has started. For the daemon's own exit.
+pub fn end_own_children() {
+    let me = std::process::id() as i32;
+    let mut pids = vec![me];
+    add_descendants(&mut pids, &process_table());
+    pids.retain(|p| *p != me);
+    end_processes(pids);
 }
 
 impl Default for PtyManager {
     fn default() -> Self { Self::new() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runs(marker: &str) -> bool {
+        std::process::Command::new("/usr/bin/pgrep").args(["-f", marker]).output().unwrap().status.success()
+    }
+
+    /// An agent that ignores polite signals and started a command in a
+    /// session of its own: closing the terminal must end both.
+    #[tokio::test]
+    async fn close_ends_the_agent_and_what_it_started() {
+        let secs = 40_000 + std::process::id() % 10_000;
+        let (agent, child) = (format!("sleep {secs}1"), format!("sleep {secs}2"));
+        let m = PtyManager::new();
+        m.create(TerminalSpec {
+            id: "t".into(), shell: "/bin/sh".into(), cwd: "/tmp".into(), cols: 80, rows: 24,
+            command: Some(format!(
+                "trap '' HUP TERM; perl -e 'use POSIX; fork ? wait : (setsid, exec qw({child}))' & {agent}; true"
+            )),
+            extra_env: vec![],
+        }).await.unwrap();
+        for _ in 0..60 {
+            if runs(&agent) && runs(&child) { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(runs(&agent) && runs(&child));
+        m.close(&["t".into()]).await;
+        assert!(m.get("t").await.is_none());
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!runs(&agent), "agent still runs");
+        assert!(!runs(&child), "its command still runs");
+    }
 }

@@ -91,8 +91,8 @@ pub fn stop() -> Result<i32> {
         return Err(anyhow!("daemon not running (stale pid {pid})"));
     }
     kill(Pid::from_raw(pid), Signal::SIGTERM).context("SIGTERM")?;
-    // best-effort wait briefly.
-    for _ in 0..20 {
+    // It ends its agents first, which can take a few seconds.
+    for _ in 0..120 {
         std::thread::sleep(std::time::Duration::from_millis(50));
         if !is_alive(pid) { break; }
     }

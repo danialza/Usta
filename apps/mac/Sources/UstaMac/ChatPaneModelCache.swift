@@ -1,36 +1,19 @@
 import Foundation
-import SwiftUI
 import UstaProto
 
-/// Per-role cache of ChatPaneModel objects. Survives ChatPane view
-/// re-mounts on role-chip focus switches so the messages list, providers,
-/// and "did we load history yet" sentinel stay alive — no repeated gRPC
-/// listProviders + getHistory on every focus toggle.
+/// One project's ChatPaneModels, by role. They outlive the panes, so a project
+/// switch keeps the messages, the draft and what was already sent.
 @MainActor
-final class ChatPaneModelCache: ObservableObject {
+final class ChatPaneModelCache {
     private var models: [String: ChatPaneModel] = [:]
 
-    /// Lookup or create the model for a role. Caller must pass a builder
-    /// (since ChatPaneModel needs role + workspaceID at init).
-    func model(for role: String, build: () -> ChatPaneModel) -> ChatPaneModel {
-        if let existing = models[role] { return existing }
-        let fresh = build()
-        models[role] = fresh
+    func model(for role: Usta_V1_Role, workspaceID: String) -> ChatPaneModel {
+        if let existing = models[role.name] { return existing }
+        let fresh = ChatPaneModel(role: role, workspaceID: workspaceID)
+        models[role.name] = fresh
         return fresh
     }
 
     func drop(role: String) { models.removeValue(forKey: role) }
     func clear() { models.removeAll() }
-
-    // Process-wide cached provider list (rarely changes; refetch on demand)
-    @Published var cachedProviders: [Usta_V1_ProviderInfo] = []
-    private var providersLoaded = false
-
-    func providers(via client: UstaClientModel) async -> [Usta_V1_ProviderInfo] {
-        if providersLoaded { return cachedProviders }
-        let list = await client.listProviders()
-        cachedProviders = list
-        providersLoaded = true
-        return list
-    }
 }

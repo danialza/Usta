@@ -227,11 +227,14 @@ fn bundled_dirs() -> Vec<PathBuf> {
             dir = d.parent().map(Path::to_path_buf);
         }
     }
-    // CWD/roles handy during `cargo run`.
-    if let Ok(cwd) = std::env::current_dir() {
-        let p = cwd.join("roles");
-        if p.is_dir() && !out.contains(&p) {
-            out.push(p);
+    // CWD/roles handy during `cargo run`. Never in a release: started inside a
+    // cloned repo, it would treat that repo's files as Usta's own.
+    if cfg!(debug_assertions) {
+        if let Ok(cwd) = std::env::current_dir() {
+            let p = cwd.join("roles");
+            if p.is_dir() && !out.contains(&p) {
+                out.push(p);
+            }
         }
     }
     out

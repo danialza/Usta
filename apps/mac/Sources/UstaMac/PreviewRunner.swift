@@ -48,58 +48,80 @@ enum PreviewRunner {
         return .unknown
     }
 
-    /// Human-readable summary of what Run would do for this workspace.
-    static func describe(at root: String) -> String {
+    struct Plan {
+        let root: String
+        /// What goes to Terminal. Nil = just open the folder.
+        let command: String?
+        /// The same for the user, with what `npm run` really starts.
+        let shown: String
+        var opens: (seconds: Double, url: String)? = nil
+    }
+
+    static func plan(at root: String) -> Plan {
+        func npm(_ script: String, port: Int) -> Plan {
+            let cmd = "npm install --silent 2>/dev/null; npm run \(script)"
+            return Plan(root: root, command: cmd,
+                        shown: "\(cmd)\n\(script): \(npmScript(script, at: root) ?? "(missing)")",
+                        opens: (4, "http://localhost:\(port)"))
+        }
+        func plain(_ cmd: String, opens: (Double, String)? = nil) -> Plan {
+            Plan(root: root, command: cmd, shown: cmd, opens: opens.map { (seconds: $0.0, url: $0.1) })
+        }
         switch detect(at: root) {
-        case .viteOrNext(let p): return "npm run dev → http://localhost:\(p)"
-        case .nodeScript:        return "npm start"
-        case .staticSite:        return "python3 http.server 8000 → http://localhost:8000"
-        case .rustCargo:         return "cargo run"
-        case .pythonApp(let f):  return "python3 \(f)"
-        case .dockerCompose:     return "docker compose up"
-        case .unknown:           return "no runnable target — opens Finder"
+        case .viteOrNext(let port): return npm("dev", port: port)
+        case .nodeScript:           return npm("start", port: 3000)
+        case .staticSite:           return plain("python3 -m http.server 8000", opens: (1, "http://localhost:8000"))
+        case .rustCargo:            return plain("cargo run --release")
+        case .pythonApp(let f):     return plain("python3 \(f)")
+        case .dockerCompose:        return plain("docker compose up", opens: (6, "http://localhost:8080"))
+        case .unknown:              return Plan(root: root, command: nil, shown: "")
         }
     }
 
-    /// Spawn the run command in a detached shell + open browser after a short
-    /// delay if it's a web project. Returns immediately.
-    static func run(at root: String) {
-        let kind = detect(at: root)
-        switch kind {
-        case .viteOrNext(let port):
-            spawnShell(cwd: root, cmd: "npm install --silent 2>/dev/null; npm run dev")
-            openAfter(seconds: 4, url: "http://localhost:\(port)")
-        case .nodeScript:
-            spawnShell(cwd: root, cmd: "npm install --silent 2>/dev/null; npm start")
-            openAfter(seconds: 4, url: "http://localhost:3000")
-        case .staticSite:
-            spawnShell(cwd: root, cmd: "python3 -m http.server 8000")
-            openAfter(seconds: 1, url: "http://localhost:8000")
-        case .rustCargo:
-            spawnShell(cwd: root, cmd: "cargo run --release")
-        case .pythonApp(let f):
-            spawnShell(cwd: root, cmd: "python3 \(f)")
-        case .dockerCompose:
-            spawnShell(cwd: root, cmd: "docker compose up")
-            openAfter(seconds: 6, url: "http://localhost:8080")
-        case .unknown:
-            NSWorkspace.shared.open(URL(fileURLWithPath: root))
+    private static func npmScript(_ name: String, at root: String) -> String? {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: root + "/package.json")),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return (obj["scripts"] as? [String: Any])?[name] as? String
+    }
+
+    // The first run of a command in a project asks; a changed one asks again.
+    private static func key(_ workspaceID: String) -> String { "usta.run.\(workspaceID)" }
+
+    static func isAllowed(_ plan: Plan, workspaceID: String) -> Bool {
+        plan.command == nil || UserDefaults.standard.string(forKey: key(workspaceID)) == plan.shown
+    }
+
+    static func allow(_ plan: Plan, workspaceID: String) {
+        UserDefaults.standard.set(plan.shown, forKey: key(workspaceID))
+    }
+
+    /// Start the command in Terminal + open the browser after a short delay if
+    /// it's a web project. Returns immediately.
+    static func run(_ plan: Plan) {
+        guard let cmd = plan.command else {
+            NSWorkspace.shared.open(URL(fileURLWithPath: plan.root))
+            return
         }
+        spawnShell(cwd: plan.root, cmd: cmd)
+        if let o = plan.opens { openAfter(seconds: o.seconds, url: o.url) }
     }
 
     private static func spawnShell(cwd: String, cmd: String) {
         // Launch in Terminal.app so the user can see output + Ctrl-C to stop.
-        let escaped = cwd.replacingOccurrences(of: "\"", with: "\\\"")
-        let cmdEsc = cmd.replacingOccurrences(of: "\"", with: "\\\"")
+        // The folder's name is quoted for the shell, then the whole line is
+        // handed over as an argument, so neither can be read as code.
+        let line = "cd '\(cwd.replacingOccurrences(of: "'", with: "'\\''"))' && \(cmd)"
         let script = """
-        tell application "Terminal"
-            activate
-            do script "cd \\"\(escaped)\\" && \(cmdEsc)"
-        end tell
+        on run argv
+            tell application "Terminal"
+                activate
+                do script (item 1 of argv)
+            end tell
+        end run
         """
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        task.arguments = ["-e", script]
+        task.arguments = ["-e", script, line]
         try? task.run()
     }
 

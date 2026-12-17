@@ -1,60 +1,59 @@
 import Foundation
 import Security
 
-/// Secret storage for API keys.
+/// API keys, in the login keychain and nowhere else.
 ///
-/// Deliberately avoids the *legacy* file keychain, whose access control is an
-/// ACL bound to the app's exact code signature. Two things made that a bad
-/// fit here:
+/// All keys share one item, so macOS asks at most once, not once per key. It
+/// only asks at all when the app's signature changed: never for releases,
+/// which carry the same Developer ID, but after each rebuild of an unsigned
+/// developer build.
 ///
-///  * Each secret was its own item, and every item raises its **own**
-///    "enter your login password" dialog — three keys meant three prompts.
-///  * The bundle is ad-hoc signed, so every rebuild changes the code hash and
-///    invalidates whatever "Always Allow" the user just granted. The prompt
-///    came back forever.
-///
-/// Instead we use the **data-protection keychain** (`kSecUseDataProtectionKeychain`),
-/// which gates access on the code signature directly and never shows an ACL
-/// dialog: a mismatch is a silent `errSecItemNotFound`. All keys live in a
-/// single JSON item, so there is at most one keychain operation per launch.
-/// If the platform refuses that keychain (it needs entitlements the ad-hoc
-/// build may lack), we fall back to a `0600` file in Application Support —
-/// the same posture as `~/.aws/credentials` or `~/.claude.json`.
+/// The newer data-protection keychain is no option: outside the App Store it
+/// needs a provisioning profile. Up to 0.2.0 Usta tried it, always failed and
+/// kept the keys in a plain file instead. `load` moves such a file in here.
 enum Keychain {
     private static let service = "dev.usta.Usta"
     /// One item holds every secret, keyed by account name.
     private static let bundleAccount = "usta.secrets"
 
+    /// What the keychain is known to hold. Nil until a read has succeeded.
     nonisolated(unsafe) private static var cache: [String: String]?
     private static let lock = NSLock()
 
     // MARK: public API
 
     static func get(account: String) -> String? {
-        let v = all()[account]
+        let v = load()?[account]
         return (v?.isEmpty ?? true) ? nil : v
     }
 
+    /// False = not saved. There is no second place to put it on purpose.
     @discardableResult
     static func set(_ value: String, account: String) -> Bool {
-        var map = all()
+        // Never write on top of an item we could not read: that would throw
+        // the other keys away.
+        guard var map = load() else { return false }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if (map[account] ?? "") == trimmed { return true }
         if trimmed.isEmpty { map.removeValue(forKey: account) } else { map[account] = trimmed }
         return writeAll(map)
     }
 
-    @discardableResult
-    static func delete(account: String) -> Bool { set("", account: account) }
+    /// False when macOS refused to open the item.
+    static var available: Bool { load() != nil }
 
-    /// Every stored secret. Read once per process; the keychain/file is only
-    /// touched on the first call.
-    static func all() -> [String: String] {
-        lock.lock()
-        if let c = cache { lock.unlock(); return c }
-        lock.unlock()
-        let loaded = readBundle() ?? readFile() ?? [:]
-        lock.lock(); cache = loaded; lock.unlock()
-        return loaded
+    /// Every stored secret, or nil when the keychain refused. Read once.
+    private static func load() -> [String: String]? {
+        lock.lock(); defer { lock.unlock() }
+        if let c = cache { return c }
+        guard let stored = readItem() else { return nil }
+        guard let old = readPlainFile() else { cache = stored; return stored }
+        // The file goes only after the keychain has proved it holds the keys.
+        let merged = stored.merging(old) { _, file in file }
+        guard writeItem(merged), readItem() == merged else { return nil }
+        try? FileManager.default.removeItem(at: plainFileURL)
+        cache = merged
+        return merged
     }
 
     // MARK: legacy migration
@@ -83,7 +82,7 @@ enum Keychain {
     /// than run at launch — one prompt, once, on purpose.
     @discardableResult
     static func migrateLegacyItems() -> Int {
-        var map = all()
+        guard var map = load() else { return 0 }
         var migrated: [String] = []
         for acct in legacyAccounts {
             let q: [String: Any] = [
@@ -120,79 +119,59 @@ enum Keychain {
 
     private static let legacyAccounts = ["usta.anthropicKey", "usta.geminiKey", "usta.openaiKey"]
 
-    // MARK: data-protection keychain
+    // MARK: the item
 
-    private static func bundleQuery() -> [String: Any] {
+    private static var query: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: bundleAccount,
-            kSecUseDataProtectionKeychain as String: true,
         ]
     }
 
-    private static func readBundle() -> [String: String]? {
-        var q = bundleQuery()
+    /// Empty when there is no item yet, nil when it can't be read.
+    private static func readItem() -> [String: String]? {
+        var q = query
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data,
-              let map = try? JSONDecoder().decode([String: String].self, from: data)
-        else { return nil }
-        return map
+        switch SecItemCopyMatching(q as CFDictionary, &item) {
+        case errSecSuccess:
+            return (item as? Data).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }
+        case errSecItemNotFound:
+            return [:]
+        default:
+            return nil
+        }
     }
 
-    @discardableResult
+    private static func writeItem(_ map: [String: String]) -> Bool {
+        guard let data = try? JSONEncoder().encode(map) else { return false }
+        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status != errSecItemNotFound { return status == errSecSuccess }
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrLabel as String] = "Usta API keys"
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+    }
+
     private static func writeAll(_ map: [String: String]) -> Bool {
-        lock.lock(); cache = map; lock.unlock()
-        guard let data = try? JSONEncoder().encode(map) else { return false }
-
-        let q = bundleQuery()
-        let upd = SecItemUpdate(q as CFDictionary,
-                                [kSecValueData as String: data] as CFDictionary)
-        if upd == errSecSuccess { return true }
-        if upd == errSecItemNotFound {
-            var add = q
-            add[kSecValueData as String] = data
-            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-            if SecItemAdd(add as CFDictionary, nil) == errSecSuccess { return true }
-        }
-        // Keychain unavailable (ad-hoc build without the needed entitlement,
-        // locked keychain, …) — never lose the user's keys over it.
-        return writeFile(map)
+        lock.lock(); defer { lock.unlock() }
+        guard writeItem(map) else { return false }
+        cache = map
+        return true
     }
 
-    // MARK: file fallback
+    // MARK: the plain file of 0.2.0 and older
 
-    private static var fileURL: URL {
-        let base = FileManager.default
+    private static var plainFileURL: URL {
+        FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent("usta", isDirectory: true)
-        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        return base.appendingPathComponent("secrets.json")
+            .appendingPathComponent("usta/secrets.json")
     }
 
-    private static func readFile() -> [String: String]? {
-        guard let d = try? Data(contentsOf: fileURL),
-              let map = try? JSONDecoder().decode([String: String].self, from: d)
-        else { return nil }
-        return map
-    }
-
-    @discardableResult
-    private static func writeFile(_ map: [String: String]) -> Bool {
-        guard let data = try? JSONEncoder().encode(map) else { return false }
-        let url = fileURL
-        do {
-            try data.write(to: url, options: [.atomic])
-            // Owner-only: the file sits in the user's own Library, and this
-            // keeps it off-limits to other accounts on the machine.
-            try FileManager.default.setAttributes([.posixPermissions: 0o600],
-                                                  ofItemAtPath: url.path)
-            return true
-        } catch {
-            return false
-        }
+    private static func readPlainFile() -> [String: String]? {
+        guard let d = try? Data(contentsOf: plainFileURL) else { return nil }
+        return try? JSONDecoder().decode([String: String].self, from: d)
     }
 }

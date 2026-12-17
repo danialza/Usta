@@ -190,6 +190,26 @@ final class UstaClientModel: ObservableObject {
         }
     }
 
+    /// Nil = could not ask.
+    func reviewTeam(workspaceID: String) async -> [Usta_V1_TeamReviewItem]? {
+        guard let stub else { return nil }
+        do {
+            return try await stub.reviewTeam(.with { $0.workspaceID = workspaceID }).items
+        } catch {
+            self.lastError = "review team: \(error)"
+            return nil
+        }
+    }
+
+    func approveTeam(workspaceID: String, items: [Usta_V1_TeamReviewItem]) async {
+        guard let stub else { return }
+        do {
+            _ = try await stub.approveTeam(.with { $0.workspaceID = workspaceID; $0.items = items })
+        } catch {
+            self.lastError = "approve: \(error)"
+        }
+    }
+
     func closeTerminal(id: String) async {
         guard let stub else { return }
         _ = try? await stub.closeTerminal(.with { $0.id = id })

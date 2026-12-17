@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct UstaApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var client = UstaClientModel()
     @StateObject private var settings = AppSettings()
 
@@ -22,6 +23,8 @@ struct UstaApp: App {
                 .environmentObject(settings)
                 .frame(minWidth: 900, minHeight: 600)
                 .task {
+                    delegate.client = client
+                    delegate.settings = settings
                     // Nothing here may wait on the Keychain. On an ad-hoc
                     // signed build every rebuild re-prompts for access, and
                     // that dialog can sit unnoticed behind other windows —
@@ -67,7 +70,10 @@ struct UstaApp: App {
                     // so the providers actually have credentials.
                     let before = settings.snapshotKey
                     await settings.loadKeys()
-                    if settings.autoSpawnDaemon, settings.snapshotKey != before {
+                    // Agents the user kept running through a quit stay: their
+                    // daemon was started with these keys already.
+                    let kept = await client.listTerminals(workspaceID: "").contains(where: \.alive)
+                    if settings.autoSpawnDaemon, settings.snapshotKey != before, !kept {
                         let sock = settings.socketPath
                         let aKey = settings.anthropicKey, gKey = settings.geminiKey
                         let oaKey = settings.openaiKey, oHost = settings.ollamaHost

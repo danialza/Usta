@@ -35,9 +35,7 @@ struct RoleEditor: View {
             _publishes = State(initialValue: r.handoffPublishes.joined(separator: ", "))
             _subscribes = State(initialValue: r.handoffSubscribes.joined(separator: ", "))
             _cliCommand = State(initialValue: r.cliCommand)
-            // systemPrompt not exposed in Usta_V1_Role; leave blank — editing
-            // it would require a GetRoleDetail RPC. For now keep blank and
-            // append edits via the wizard pass.
+            _systemPrompt = State(initialValue: r.systemPrompt)
         }
     }
 
@@ -50,11 +48,13 @@ struct RoleEditor: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    pair("Name (kebab-case)", "qa", $name)
+                    // The name is the role's identity: another one would
+                    // make a second role beside this one.
+                    pair("Name (kebab-case)", "qa", $name).disabled(existing != nil)
                     pair("Emoji", "🧪", $emoji)
                     pair("Why this role", "writes + runs end-to-end tests", $why)
                     HStack {
-                        labeled("Provider", picker(["anthropic","gemini","ollama"], $provider))
+                        labeled("Provider", picker(["anthropic","openai","gemini","ollama"], $provider))
                         labeled("Model", TextField("claude-sonnet-4-6", text: $modelId).textFieldStyle(.roundedBorder))
                     }
                     pair("Tools (comma)", "shell, fs_read, playwright", $tools)
@@ -126,6 +126,7 @@ struct RoleEditor: View {
         r.subscribes = split(subscribes)
         r.systemPrompt = systemPrompt
         r.cliCommand = cliCommand
+        r.kickoff = existing?.kickoff ?? ""
         onSave(r)
         dismiss()
     }

@@ -17,7 +17,8 @@ I'll respond within a few days and credit you in the fix unless you ask otherwis
 
 - Anything that lets a non-owner of the UDS read/write events, scrollback, or API keys.
 - Anything that escapes the workspace sandbox (path traversal, command injection in role scripts, etc.).
-- Keychain handling regressions.
+- Anything in a project or team file that runs before the user approved it.
+- Keychain handling regressions, or an API key written to a file.
 - Prompt-injection paths that result in arbitrary code execution beyond what the agent terminal already allows.
 
 ## Out of scope

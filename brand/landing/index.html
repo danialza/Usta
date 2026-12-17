@@ -195,7 +195,7 @@
           <div class="step-num">Step 1</div>
           <h3>Open a folder. Or describe an idea.</h3>
           <p>Point Usta at any codebase and the PM scans the stack. Or describe what you want to build in one sentence and the PM picks the stack itself.</p>
-          <p>API keys live in Keychain. Nothing on disk.</p>
+          <p>API keys live in the macOS Keychain.</p>
         </div>
         <div class="shot"><img src="../screenshots/01-welcome.png" alt="Welcome"/></div>
       </div>
@@ -229,14 +229,14 @@
       <p class="lead">Every piece exists because solo Claude-pair-programming hit a wall there.</p>
     </div>
     <div class="features">
-      <div class="feature"><div class="icon">⚡</div><h3>Real PTYs per role</h3><p>SwiftTerm, real terminal, persistent scrollback — survives daemon restarts.</p></div>
+      <div class="feature"><div class="icon">⚡</div><h3>Real PTYs per role</h3><p>SwiftTerm, real terminal, with scrollback that survives daemon restarts.</p></div>
       <div class="feature"><div class="icon">🔀</div><h3>Shared event bus</h3><p>SQLite-backed pub/sub. Fuzzy topic match. Auto inter-agent reactions.</p></div>
       <div class="feature"><div class="icon">🧠</div><h3>PM auto-orchestration</h3><p>Type a feature. PM picks which roles act, assigns scoped tasks, only those wake up.</p></div>
       <div class="feature"><div class="icon">👁</div><h3>Idle watcher</h3><p>Daemon detects when a role finishes and publishes its announced events.</p></div>
       <div class="feature"><div class="icon">🚧</div><h3>Bottleneck detector</h3><p>Global "Next Action" bar always tells you which role is blocking the team.</p></div>
       <div class="feature"><div class="icon">🔌</div><h3>Pluggable LLMs</h3><p>Anthropic · Gemini · Ollama, per-role. Run local. Or hybrid. Your call.</p></div>
       <div class="feature"><div class="icon">🛠</div><h3>MCP server included</h3><p>Stdio MCP — drive Usta's bus from any MCP-compatible client.</p></div>
-      <div class="feature"><div class="icon">🔐</div><h3>Keychain keys</h3><p>API keys never touch disk. macOS Keychain only.</p></div>
+      <div class="feature"><div class="icon">🔐</div><h3>Keychain keys</h3><p>API keys are kept in the macOS Keychain, never in a file.</p></div>
       <div class="feature"><div class="icon">🎯</div><h3>Skills system</h3><p>Caveman · memory · mattpocock · custom — per role, click to invoke.</p></div>
     </div>
   </div>

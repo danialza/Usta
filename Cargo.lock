@@ -3844,6 +3844,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "directories",
+ "nix 0.29.0",
  "portable-pty",
  "rusqlite",
  "serde",
