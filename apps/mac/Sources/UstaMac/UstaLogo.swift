@@ -24,12 +24,6 @@ struct UstaLogo: View {
         .frame(width: size, height: size)
     }
 
-    /// Lazy-loaded once from the SPM bundle. Avoids per-frame disk I/O.
-    private static let cached: NSImage? = {
-        if let url = Bundle.module.url(forResource: "usta-logo", withExtension: "png"),
-           let img = NSImage(contentsOf: url) {
-            return img
-        }
-        return nil
-    }()
+    /// Loaded once. Avoids per-frame disk I/O.
+    private static let cached: NSImage? = AppResources.image("usta-logo")
 }
