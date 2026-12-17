@@ -41,3 +41,8 @@ jobs:
         env:
           # Let the SwiftPM build plugin find the brew-installed protoc.
           PROTOC_PATH: /opt/homebrew/bin/protoc
+      - name: Scripts
+        run: |
+          for f in scripts/*.sh; do bash -n "$f"; done
+          scripts/version.sh
+          plutil -lint apps/mac/Packaging/Info.plist apps/mac/Packaging/Usta.entitlements

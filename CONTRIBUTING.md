@@ -37,6 +37,12 @@ Requirements: macOS 15+, Xcode CLT, Rust stable.
 - Swift: match the surrounding style. No formatter enforced.
 - Commits: `type(scope): subject` — `feat(pm): add grill refinement`, `fix(idle-watcher): ansi strip`. Imperative, lowercase, no trailing period.
 
+## Releasing (maintainer)
+
+1. Raise `version` under `[workspace.package]` in `Cargo.toml` (the only place it is written), run `cargo check` so `Cargo.lock` follows, and merge it to `main`.
+2. `scripts/release.sh` builds, signs, notarises and uploads a draft release. What it needs on your Mac is at the top of the file.
+3. Try the DMG, edit the notes, then `scripts/release.sh --publish` publishes it and updates the Homebrew cask.
+
 ## Reporting bugs
 
 Use the issue template. Include:

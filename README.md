@@ -87,12 +87,12 @@ I wanted AI tooling that worked the same way. So I built it.
 brew install --cask danialza/usta/usta
 ```
 
-Then open **Usta** from Applications — done. The cask clears the Gatekeeper flag for you.
+Then open **Usta** from Applications — done.
 
 **Manual**
 
 1. Grab the latest `Usta-macOS.dmg` from [Releases](https://github.com/danialza/Usta/releases) and drag **Usta.app** into **Applications**.
-2. Run once in Terminal:
+2. v0.2.0 and older are not notarised by Apple, so run this once in Terminal (later versions open normally):
    ```
    xattr -dr com.apple.quarantine /Applications/Usta.app
    ```

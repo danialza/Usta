@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The version keys are filled in by scripts/build-mac.sh from Cargo.toml. -->
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>                    <string>Usta</string>
+    <key>CFBundleDisplayName</key>             <string>Usta</string>
+    <key>CFBundleIdentifier</key>              <string>dev.usta.Usta</string>
+    <key>CFBundleVersion</key>                 <string>0</string>
+    <key>CFBundleShortVersionString</key>      <string>0</string>
+    <key>CFBundleExecutable</key>              <string>Usta</string>
+    <key>CFBundleIconFile</key>                <string>Usta</string>
+    <key>CFBundlePackageType</key>             <string>APPL</string>
+    <key>LSMinimumSystemVersion</key>          <string>15.0</string>
+    <key>NSHighResolutionCapable</key>         <true/>
+    <key>NSPrincipalClass</key>                <string>NSApplication</string>
+    <key>NSAppleEventsUsageDescription</key>   <string>Usta coordinates terminals and agents on your behalf.</string>
+    <key>NSMicrophoneUsageDescription</key>    <string>Usta listens only while you dictate a prompt.</string>
+    <key>NSSpeechRecognitionUsageDescription</key> <string>Usta turns your dictation and attached recordings into text.</string>
+</dict>
+</plist>

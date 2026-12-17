@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
-# Builds Usta.app at <repo>/dist/Usta.app.
-# Steps:
-#   1. cargo build --release (ustad, ustacli)
-#   2. swift build -c release (UstaMac)
-#   3. assemble a minimal .app bundle with Info.plist + bundled daemon
+# Builds and signs Usta.app at <repo>/dist/Usta.app.
 #
-# Notarisation / signing are out of scope for this script (TODO: codesign +
-# notarytool once we have a Developer ID). The unsigned bundle still runs
-# locally; users can `xattr -dr com.apple.quarantine Usta.app` if needed.
+# Signing: uses $USTA_SIGN_IDENTITY if set, else a "Developer ID Application"
+# certificate from the keychain, else an ad-hoc signature (fine on this Mac
+# only). Notarising is done by scripts/release.sh.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DIST="$ROOT/dist"
-APP="$DIST/Usta.app"
+APP="$ROOT/dist/Usta.app"
+PACKAGING="$ROOT/apps/mac/Packaging"
+VERSION="$("$ROOT/scripts/version.sh")"
 
+# Keep this Mac's folder names out of the shipped binaries.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$ROOT=/usta"
+
+echo "==> Usta $VERSION"
 echo "==> Cargo release build (ustad + ustacli + usta-mcp)"
 cd "$ROOT"
 # Build per-package separately. A combined "-p A -p B -p C" build sometimes
@@ -24,66 +25,54 @@ cargo build --release -p usta-mcp
 cargo build --release -p usta-daemon
 
 echo "==> Swift release build (UstaMac)"
-cd "$ROOT/apps/mac"
-swift build -c release
-
-SWIFT_BIN="$ROOT/apps/mac/.build/release/UstaMac"
-DAEMON_BIN="$ROOT/target/release/ustad"
-CLI_BIN="$ROOT/target/release/ustacli"
-
-[ -x "$SWIFT_BIN"  ] || { echo "missing $SWIFT_BIN"; exit 1; }
-[ -x "$DAEMON_BIN" ] || { echo "missing $DAEMON_BIN"; exit 1; }
+SWIFT_ARGS=(--package-path "$ROOT/apps/mac" -c release
+    -Xswiftc -file-prefix-map -Xswiftc "$ROOT=/usta"
+    -Xcc "-ffile-prefix-map=$ROOT=/usta")
+swift build "${SWIFT_ARGS[@]}"
+SWIFT_OUT="$(swift build "${SWIFT_ARGS[@]}" --show-bin-path)"
 
 echo "==> Assembling $APP"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/roles"
 
-cp "$SWIFT_BIN"  "$APP/Contents/MacOS/Usta"
-cp "$DAEMON_BIN" "$APP/Contents/MacOS/ustad"
-[ -x "$CLI_BIN" ] && cp "$CLI_BIN" "$APP/Contents/MacOS/ustacli" || true
-MCP_BIN="$ROOT/target/release/usta-mcp"
-[ -x "$MCP_BIN" ] && cp "$MCP_BIN" "$APP/Contents/MacOS/usta-mcp" || true
+cp "$SWIFT_OUT/UstaMac" "$APP/Contents/MacOS/Usta"
+for bin in ustad ustacli usta-mcp; do
+    cp "$ROOT/target/release/$bin" "$APP/Contents/MacOS/$bin"
+done
+for bin in Usta ustad ustacli usta-mcp; do
+    strip -Sx "$APP/Contents/MacOS/$bin"
+done
 
-# Bundle the role library so first-launch has the 5 builtins.
-mkdir -p "$APP/Contents/Resources/roles"
-cp "$ROOT/roles/"*.yaml "$APP/Contents/Resources/roles/" 2>/dev/null || true
+# The app's own pictures. AppResources.swift looks for them here.
+cp -R "$SWIFT_OUT/UstaMac_UstaMac.bundle" "$APP/Contents/Resources/"
+# The role library, so first launch has the 5 builtins.
+cp "$ROOT/roles/"*.yaml "$APP/Contents/Resources/roles/"
+cp "$ROOT/brand/Usta.icns" "$APP/Contents/Resources/Usta.icns"
 
-# Bundle the Usta app icon.
-[ -f "$ROOT/brand/Usta.icns" ] && cp "$ROOT/brand/Usta.icns" "$APP/Contents/Resources/Usta.icns"
+cp "$PACKAGING/Info.plist" "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy \
+    -c "Set :CFBundleVersion $VERSION" \
+    -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 
-cat > "$APP/Contents/Info.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>CFBundleName</key>                    <string>Usta</string>
-    <key>CFBundleDisplayName</key>             <string>Usta</string>
-    <key>CFBundleIdentifier</key>              <string>dev.usta.Usta</string>
-    <key>CFBundleVersion</key>                 <string>0.2.0</string>
-    <key>CFBundleShortVersionString</key>      <string>0.2.0</string>
-    <key>CFBundleExecutable</key>              <string>Usta</string>
-    <key>CFBundleIconFile</key>                <string>Usta</string>
-    <key>CFBundlePackageType</key>             <string>APPL</string>
-    <key>LSMinimumSystemVersion</key>          <string>15.0</string>
-    <key>NSHighResolutionCapable</key>         <true/>
-    <key>NSPrincipalClass</key>                <string>NSApplication</string>
-    <key>NSAppleEventsUsageDescription</key>   <string>Usta coordinates terminals and agents on your behalf.</string>
-</dict>
-</plist>
-PLIST
+IDENTITY="${USTA_SIGN_IDENTITY:-$(security find-identity -v -p codesigning \
+    | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)}"
+IDENTITY="${IDENTITY:--}"
+echo "==> Signing with: $IDENTITY"
+SIGN=(codesign --force --options runtime --sign "$IDENTITY")
+case "$IDENTITY" in "Developer ID"*) SIGN+=(--timestamp) ;; esac
+# Inside out; --deep is not meant for signing.
+for bin in ustad ustacli usta-mcp; do
+    "${SIGN[@]}" --identifier "dev.usta.$bin" "$APP/Contents/MacOS/$bin"
+done
+"${SIGN[@]}" --entitlements "$PACKAGING/Usta.entitlements" "$APP"
 
-# Ad-hoc codesign so the binary's code identity is stable across builds.
-# macOS uses the code identity to decide whether to re-prompt for keychain
-# access. Without a stable signature each rebuild is "a new app" → password
-# prompt every launch (sometimes multiple times). `--sign -` is the special
-# identity meaning "self-sign with a hash-only identity" (no developer cert
-# needed), but it gives the binary a stable identity hash so macOS treats
-# subsequent launches as the SAME app once user clicks Always Allow once.
-echo "==> Ad-hoc codesign (stable identity for keychain)"
-codesign --force --deep --sign - "$APP" 2>&1 | tail -3 || true
+echo "==> Checking the bundle"
+codesign --verify --strict --deep "$APP"
+[ -f "$APP/Contents/Resources/UstaMac_UstaMac.bundle/usta-logo.png" ] \
+    || [ -f "$APP/Contents/Resources/UstaMac_UstaMac.bundle/Contents/Resources/usta-logo.png" ] \
+    || { echo "the logo is missing from the bundle" >&2; exit 1; }
 
 echo
-echo "==> Done."
-echo "Run:  open $APP"
-echo "Usta will find the bundled daemon next to its own binary."
+echo "==> Done: $APP ($VERSION)"
+[ "$IDENTITY" = "-" ] && echo "Ad-hoc signature: other Macs will refuse to open it."
+exit 0
