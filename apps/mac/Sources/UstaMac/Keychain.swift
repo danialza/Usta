@@ -84,7 +84,7 @@ enum Keychain {
     @discardableResult
     static func migrateLegacyItems() -> Int {
         var map = all()
-        var moved = 0
+        var migrated: [String] = []
         for acct in legacyAccounts {
             let q: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
@@ -101,16 +101,21 @@ enum Keychain {
                   !s.isEmpty
             else { continue }
             map[acct] = s
-            moved += 1
-            // Drop the old item so the prompt can never come back for it.
+            migrated.append(acct)
+        }
+        guard !migrated.isEmpty else { return 0 }
+        // Persist FIRST. Deleting the old items before the new store is
+        // written would throw the user's API keys away if anything failed
+        // in between.
+        guard writeAll(map) else { return 0 }
+        for acct in migrated {
             SecItemDelete([
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: service,
                 kSecAttrAccount as String: acct,
             ] as CFDictionary)
         }
-        if moved > 0 { _ = writeAll(map) }
-        return moved
+        return migrated.count
     }
 
     private static let legacyAccounts = ["usta.anthropicKey", "usta.geminiKey", "usta.openaiKey"]
