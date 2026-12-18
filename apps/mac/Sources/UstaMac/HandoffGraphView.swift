@@ -60,23 +60,23 @@ struct HandoffGraphView: View {
                     let isActive = activeEdges.contains(e.id)
                     ctx.stroke(path,
                                with: .color(isActive
-                                            ? UstaTheme.accentTeal.opacity(0.9)
+                                            ? UstaTheme.signal.opacity(0.9)
                                             : UstaTheme.border.opacity(0.9)),
                                style: StrokeStyle(lineWidth: isActive ? 2 : 1.2))
                     // Arrowhead near the target
                     let tip = point(on: (a, b), t: 0.92)
                     let dirP = point(on: (a, b), t: 0.86)
                     ctx.fill(arrowhead(at: tip, from: dirP),
-                             with: .color(isActive ? UstaTheme.accentTeal : UstaTheme.dim2))
+                             with: .color(isActive ? UstaTheme.signal : UstaTheme.dim2))
                     // Pulse dot animating along the curve
                     if isActive {
                         let phase = CGFloat((now / 1.6).truncatingRemainder(dividingBy: 1.0))
                         let p = point(on: (a, b), t: phase)
                         let r: CGFloat = 5
                         ctx.fill(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)),
-                                 with: .color(UstaTheme.accentTeal))
+                                 with: .color(UstaTheme.signal))
                         ctx.fill(Path(ellipseIn: CGRect(x: p.x - r * 2, y: p.y - r * 2, width: r * 4, height: r * 4)),
-                                 with: .color(UstaTheme.accentTeal.opacity(0.25)))
+                                 with: .color(UstaTheme.signal.opacity(0.25)))
                     }
                 }
             }
@@ -102,26 +102,26 @@ struct HandoffGraphView: View {
         let color = stateColor(state)
         return VStack(spacing: 4) {
             ZStack {
-                Circle()
+                RoundedRectangle(cornerRadius: UstaTheme.radiusLarge)
                     .fill(UstaTheme.cell)
-                    .overlay(Circle().stroke(color, lineWidth: 2))
+                    .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusLarge).stroke(color, lineWidth: 2))
                     .frame(width: 46, height: 46)
-                Text(n.emoji.isEmpty ? "🤖" : n.emoji).font(.system(size: 20))
+                RoleGlyph(name: n.id, size: 28)
                 if state == .working {
-                    Circle()
+                    RoundedRectangle(cornerRadius: UstaTheme.radiusLarge + 4)
                         .stroke(color.opacity(0.5), lineWidth: 2)
                         .frame(width: 56, height: 56)
                 }
             }
             Text("@\(n.id)")
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.9))
+                .foregroundStyle(UstaTheme.ink.opacity(0.9))
             Text(stateLabel(state))
                 .font(.system(size: 8, weight: .medium))
                 .padding(.horizontal, 5).padding(.vertical, 1)
                 .background(color.opacity(0.18))
                 .foregroundStyle(color)
-                .clipShape(Capsule())
+                .clipShape(UstaTheme.chip)
         }
         .onTapGesture {
             bus.notes.post(name: .ustaFocusRole, object: n.id)
@@ -131,9 +131,9 @@ struct HandoffGraphView: View {
 
     private func stateColor(_ s: WorkspaceBus.RoleState) -> Color {
         switch s {
-        case .done:    return UstaTheme.accentTeal
-        case .working: return UstaTheme.accentPink
-        case .ready:   return UstaTheme.accentAmber
+        case .done:    return UstaTheme.ok
+        case .working: return UstaTheme.signal
+        case .ready:   return UstaTheme.info
         default:       return UstaTheme.dim2
         }
     }
@@ -149,8 +149,8 @@ struct HandoffGraphView: View {
 
     private var legend: some View {
         HStack(spacing: 10) {
-            ForEach([("done", UstaTheme.accentTeal), ("working", UstaTheme.accentPink),
-                     ("ready", UstaTheme.accentAmber), ("waiting", UstaTheme.dim2)], id: \.0) { pair in
+            ForEach([("done", UstaTheme.ok), ("working", UstaTheme.signal),
+                     ("ready", UstaTheme.info), ("waiting", UstaTheme.dim2)], id: \.0) { pair in
                 HStack(spacing: 4) {
                     Circle().fill(pair.1).frame(width: 7, height: 7)
                     Text(pair.0).font(.system(size: 9)).foregroundStyle(UstaTheme.dim)
@@ -161,7 +161,7 @@ struct HandoffGraphView: View {
         }
         .padding(.horizontal, 10).padding(.vertical, 5)
         .background(UstaTheme.panel.opacity(0.9))
-        .clipShape(Capsule())
+        .clipShape(UstaTheme.chip)
     }
 
     // MARK: geometry

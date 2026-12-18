@@ -78,22 +78,22 @@ struct RateLimitChip: View {
                 if model.remaining <= 5 {
                     Text("· resets \(model.resetSeconds)s")
                         .font(.system(size: 10))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(UstaTheme.warn)
                 }
             }
             .padding(.horizontal, 8).padding(.vertical, 4)
             .background(color.opacity(0.10))
-            .overlay(Capsule().stroke(color.opacity(0.35)))
-            .clipShape(Capsule())
+            .overlay(UstaTheme.chip.stroke(color.opacity(0.35)))
+            .clipShape(UstaTheme.chip)
             .help(tooltip)
         }
     }
 
     private var color: Color {
         let h = model.headroomFraction
-        if h > 0.5 { return .green }
-        if h > 0.2 { return .yellow }
-        return .red
+        if h > 0.5 { return UstaTheme.ok }
+        if h > 0.2 { return UstaTheme.caution }
+        return UstaTheme.danger
     }
 
     private var tooltip: String {

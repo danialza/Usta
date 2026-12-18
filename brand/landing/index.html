@@ -12,51 +12,52 @@
 <link rel="icon" type="image/png" href="../usta-icon.png" />
 <style>
   :root{
-    --bg:#050810; --bg2:#0a0b18; --panel:#0e1124; --panel2:#141838;
-    --ink:#F0F1F7; --mute:#9aa0bf; --dim:#6b7095;
-    --teal:#3DECFF; --blue:#5A9DFF; --violet:#8B7CF6; --pink:#F45BA5;
-    --line:rgba(255,255,255,.07);
-    --grad: linear-gradient(90deg,var(--teal),var(--violet),var(--pink));
+    --bg:#111110; --bg2:#0C0C0B; --panel:#181817; --panel2:#1F1F1D;
+    --ink:#EDEBE4; --mute:#A3A198; --dim:#72716A;
+    --signal:#FFC400; --on-signal:#161200; --ok:#4FB477; --bad:#E5534B;
+    --line:#30302C;
+    --display:"SF Pro Expanded","Helvetica Neue",-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
   }
   *{box-sizing:border-box}
   html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Inter","SF Pro Display","Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased;line-height:1.5}
-  a{color:var(--teal);text-decoration:none}
+  a{color:var(--signal);text-decoration:none}
   a:hover{text-decoration:underline}
   .wrap{max-width:1180px;margin:0 auto;padding:0 24px}
   /* nav */
-  nav{position:sticky;top:0;z-index:50;backdrop-filter:blur(14px);background:rgba(5,8,16,.7);border-bottom:1px solid var(--line)}
+  nav{position:sticky;top:0;z-index:50;backdrop-filter:blur(14px);background:var(--bg);border-bottom:1px solid var(--line)}
   nav .wrap{display:flex;align-items:center;justify-content:space-between;height:64px}
   nav .brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:-.5px;font-size:18px}
   nav .brand img{width:28px;height:28px}
   nav .links{display:flex;gap:24px;font-size:14px;color:var(--mute)}
   nav .links a{color:var(--mute)}
-  nav .cta{background:var(--ink);color:#0a0b18;padding:9px 16px;border-radius:10px;font-weight:600;font-size:14px}
+  nav .cta{background:var(--ink);color:var(--on-signal);padding:9px 16px;border-radius:10px;font-weight:600;font-size:14px}
   nav .cta:hover{text-decoration:none;background:#fff}
   /* hero */
   .hero{position:relative;padding:88px 0 56px;text-align:center;overflow:hidden}
-  .hero::before{content:"";position:absolute;inset:-40% -20% auto -20%;height:600px;background:radial-gradient(ellipse at center,rgba(139,124,246,.18),transparent 60%);pointer-events:none}
-  .hero::after{content:"";position:absolute;left:50%;top:0;width:1px;height:120px;background:linear-gradient(180deg,transparent,var(--teal));opacity:.4;pointer-events:none}
+  .hero::before{content:"";position:absolute;inset:-40% -20% auto -20%;height:600px;background:radial-gradient(ellipse at center,transparent,transparent 60%);pointer-events:none}
+  .hero::after{content:"";position:absolute;left:50%;top:0;width:1px;height:120px;background:linear-gradient(180deg,transparent,var(--signal));opacity:.4;pointer-events:none}
   .pill{display:inline-flex;gap:8px;align-items:center;background:rgba(255,255,255,.04);border:1px solid var(--line);padding:6px 14px;border-radius:999px;font-size:13px;color:var(--mute);margin-bottom:24px}
-  .pill .dot{width:6px;height:6px;background:var(--teal);border-radius:50%;box-shadow:0 0 8px var(--teal)}
+  .pill .dot{width:6px;height:6px;background:var(--signal);border-radius:50%;box-shadow:0 0 8px var(--signal)}
   h1{font-size:clamp(40px,7vw,84px);line-height:1.02;letter-spacing:-2.5px;font-weight:800;margin:0 0 24px;position:relative}
   h1 .grad{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
   .sub{font-size:clamp(17px,2vw,22px);color:var(--mute);max-width:680px;margin:0 auto 36px;line-height:1.5}
   .ctas{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;margin-bottom:48px}
   .btn{display:inline-flex;align-items:center;gap:8px;padding:14px 26px;border-radius:12px;font-weight:600;font-size:15px;transition:transform .15s,box-shadow .15s}
   .btn:hover{text-decoration:none;transform:translateY(-1px)}
-  .btn.primary{background:var(--ink);color:#0a0b18;box-shadow:0 0 0 1px rgba(255,255,255,.1),0 20px 40px -10px rgba(61,236,255,.25)}
-  .btn.primary:hover{background:#fff;box-shadow:0 0 0 1px rgba(255,255,255,.2),0 20px 60px -10px rgba(61,236,255,.4)}
+  .btn.primary{background:var(--ink);color:var(--on-signal);box-shadow:0 0 0 1px rgba(255,255,255,.1),0 20px 40px -10px transparent}
+  .btn.primary:hover{background:#fff;box-shadow:0 0 0 1px rgba(255,255,255,.2),0 20px 60px -10px transparent}
   .btn.ghost{background:rgba(255,255,255,.04);border:1px solid var(--line);color:var(--ink)}
   .btn.ghost:hover{background:rgba(255,255,255,.07)}
   /* hero screenshot */
   .shotwrap{position:relative;margin:0 -24px;padding:0 24px}
   .shot{position:relative;border-radius:16px;overflow:hidden;border:1px solid var(--line);box-shadow:0 80px 120px -40px rgba(0,0,0,.7),0 0 0 1px rgba(255,255,255,.04)}
-  .shot::before{content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent 60%,rgba(5,8,16,.6));pointer-events:none;z-index:1}
+  .shot::before{content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent 60%,transparent);pointer-events:none;z-index:1}
   .shot img{display:block;width:100%;height:auto}
-  .shot .glow{position:absolute;inset:auto -10% -40px;height:200px;background:radial-gradient(ellipse at center,rgba(91,157,255,.35),transparent 60%);filter:blur(40px);z-index:-1}
+  .shot .glow{position:absolute;inset:auto -10% -40px;height:200px;background:radial-gradient(ellipse at center,transparent,transparent 60%);filter:blur(40px);z-index:-1}
   /* section */
   section{padding:96px 0;position:relative}
-  .eyebrow{display:inline-block;font-size:12px;letter-spacing:2px;text-transform:uppercase;color:var(--teal);margin-bottom:16px}
+  .eyebrow{display:inline-block;font-size:12px;letter-spacing:2px;text-transform:uppercase;color:var(--signal);margin-bottom:16px}
   h2{font-size:clamp(32px,4.5vw,52px);letter-spacing:-1.5px;margin:0 0 16px;font-weight:800;line-height:1.05}
   h2 .grad{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
   .lead{font-size:18px;color:var(--mute);max-width:680px;margin:0 0 56px}
@@ -65,17 +66,17 @@
   /* problem */
   .compare{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:48px}
   .compare .card{padding:32px;border-radius:16px;border:1px solid var(--line);background:var(--panel)}
-  .compare .bad{border-color:rgba(244,91,165,.2);background:rgba(244,91,165,.04)}
-  .compare .good{border-color:rgba(61,236,255,.2);background:rgba(61,236,255,.04)}
+  .compare .bad{border-color:transparent;background:transparent}
+  .compare .good{border-color:transparent;background:transparent}
   .compare h3{margin:0 0 16px;font-size:20px;font-weight:700}
-  .compare .bad h3::before{content:"✗  ";color:var(--pink)}
-  .compare .good h3::before{content:"✓  ";color:var(--teal)}
+  .compare .bad h3::before{content:"✗  ";color:var(--bad)}
+  .compare .good h3::before{content:"✓  ";color:var(--signal)}
   .compare ul{margin:0;padding:0 0 0 18px;color:var(--mute);font-size:15px;line-height:1.7}
   /* features */
   .features{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
   .feature{padding:28px;border-radius:14px;border:1px solid var(--line);background:linear-gradient(180deg,rgba(255,255,255,.02),transparent);transition:transform .2s,border-color .2s}
-  .feature:hover{transform:translateY(-2px);border-color:rgba(139,124,246,.3)}
-  .feature .icon{width:42px;height:42px;border-radius:10px;background:linear-gradient(135deg,var(--teal),var(--violet));display:flex;align-items:center;justify-content:center;font-size:22px;margin-bottom:18px;font-weight:700;color:#0a0b18}
+  .feature:hover{transform:translateY(-2px);border-color:transparent}
+  .feature .icon{width:42px;height:42px;border-radius:10px;background:none;display:flex;align-items:center;justify-content:center;font-size:22px;margin-bottom:18px;font-weight:700;color:var(--on-signal)}
   .feature h3{margin:0 0 8px;font-size:17px;font-weight:700}
   .feature p{margin:0;font-size:14px;color:var(--mute);line-height:1.6}
   /* how */
@@ -83,7 +84,7 @@
   .step{display:grid;grid-template-columns:1fr 1.4fr;gap:48px;align-items:center}
   .step:nth-child(even){grid-template-columns:1.4fr 1fr}
   .step:nth-child(even) .step-text{order:2}
-  .step-num{font-size:13px;color:var(--teal);letter-spacing:2px;text-transform:uppercase;font-weight:700;margin-bottom:12px}
+  .step-num{font-size:13px;color:var(--signal);letter-spacing:2px;text-transform:uppercase;font-weight:700;margin-bottom:12px}
   .step h3{font-size:28px;margin:0 0 14px;letter-spacing:-.8px;font-weight:700;line-height:1.15}
   .step p{font-size:16px;color:var(--mute);margin:0 0 12px}
   .step .shot{border-radius:12px}
@@ -97,11 +98,11 @@
   .chip .k{font-size:11px;letter-spacing:1.5px;text-transform:uppercase;color:var(--dim);margin-bottom:6px}
   .chip .v{font-size:15px;font-weight:600;color:var(--ink)}
   /* terminal demo */
-  .term{background:#0b0d1c;border:1px solid var(--line);border-radius:12px;padding:20px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;color:#c9ccdf;line-height:1.7;margin-top:24px;overflow-x:auto}
-  .term .c{color:var(--teal)} .term .p{color:var(--pink)} .term .v{color:var(--violet)} .term .m{color:var(--dim)}
+  .term{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:20px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;color:var(--ink);line-height:1.7;margin-top:24px;overflow-x:auto}
+  .term .c{color:var(--signal)} .term .p{color:var(--bad)} .term .v{color:var(--signal)} .term .m{color:var(--dim)}
   /* footer cta */
   .finalcta{padding:120px 0;text-align:center;position:relative;overflow:hidden}
-  .finalcta::before{content:"";position:absolute;inset:0;background:radial-gradient(ellipse at center,rgba(139,124,246,.15),transparent 70%);pointer-events:none}
+  .finalcta::before{content:"";position:absolute;inset:0;background:radial-gradient(ellipse at center,transparent,transparent 70%);pointer-events:none}
   .finalcta h2{margin-bottom:24px}
   footer{padding:48px 0;border-top:1px solid var(--line);font-size:14px;color:var(--dim)}
   footer .wrap{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px}
@@ -116,6 +117,35 @@
     nav .links{display:none}
     section{padding:64px 0}
   }
+
+  /* Workshop look: flat, squared, one signal colour. */
+  h1,h2,h3,nav .brand{font-family:var(--display);font-stretch:expanded}
+  h1{font-weight:900;letter-spacing:-1.5px}
+  h1 .grad,h2 .grad,.step h2 .grad{background:none;-webkit-background-clip:border-box;background-clip:border-box;color:var(--signal)}
+  .eyebrow,.step-num,.step .num,.toc h3,.chip .k,.pill{font-family:var(--mono);font-weight:600}
+  nav{backdrop-filter:none;background:var(--bg)}
+  nav .brand{letter-spacing:2px;text-transform:uppercase;font-weight:900;font-size:15px}
+  nav .cta,.btn.primary{background:var(--signal);color:var(--on-signal);box-shadow:none;border-radius:4px;font-weight:700}
+  nav .cta:hover,.btn.primary:hover{background:#FFD23D;box-shadow:none}
+  .btn{border-radius:4px}
+  .btn.ghost{background:var(--panel2);border:1px solid #4A4A44}
+  .btn.ghost:hover{background:#2A2A27}
+  .hero::before,.hero::after,.finalcta::before,.shot .glow,.shot::before{display:none}
+  .hero{text-align:left}
+  .hero .sub{margin-left:0}
+  .hero .ctas{justify-content:flex-start}
+  .hero h1{border-bottom:2px solid var(--signal);padding-bottom:28px}
+  .pill{border-radius:3px;background:var(--panel)}
+  .pill .dot{border-radius:1px;box-shadow:none}
+  .shot,.step .shot{border-radius:8px;box-shadow:none;border:1px solid var(--line)}
+  .compare .card,.feature,.chip,.term,.toc{border-radius:6px}
+  .compare .bad{border-color:var(--line);background:var(--panel)}
+  .compare .good{border-color:var(--signal);background:var(--panel)}
+  .feature{background:var(--panel)}
+  .feature:hover{transform:none;border-color:var(--signal)}
+  .feature .icon{width:auto;height:auto;background:none;border-radius:0;justify-content:flex-start;font-family:var(--mono);font-size:12px;font-weight:600;color:var(--signal);letter-spacing:1px;margin-bottom:14px}
+  .role{border-radius:3px;font-family:var(--mono);font-size:13px;background:var(--panel)}
+  .term{background:var(--bg2);color:var(--ink)}
 </style>
 </head>
 <body>
@@ -229,15 +259,15 @@
       <p class="lead">Every piece exists because solo Claude-pair-programming hit a wall there.</p>
     </div>
     <div class="features">
-      <div class="feature"><div class="icon">⚡</div><h3>Real PTYs per role</h3><p>SwiftTerm, real terminal, with scrollback that survives daemon restarts.</p></div>
-      <div class="feature"><div class="icon">🔀</div><h3>Shared event bus</h3><p>SQLite-backed pub/sub. Fuzzy topic match. Auto inter-agent reactions.</p></div>
-      <div class="feature"><div class="icon">🧠</div><h3>PM auto-orchestration</h3><p>Type a feature. PM picks which roles act, assigns scoped tasks, only those wake up.</p></div>
-      <div class="feature"><div class="icon">👁</div><h3>Idle watcher</h3><p>Daemon detects when a role finishes and publishes its announced events.</p></div>
-      <div class="feature"><div class="icon">🚧</div><h3>Bottleneck detector</h3><p>Global "Next Action" bar always tells you which role is blocking the team.</p></div>
-      <div class="feature"><div class="icon">🔌</div><h3>Pluggable LLMs</h3><p>Anthropic · Gemini · Ollama, per-role. Run local. Or hybrid. Your call.</p></div>
-      <div class="feature"><div class="icon">🛠</div><h3>MCP server included</h3><p>Stdio MCP — drive Usta's bus from any MCP-compatible client.</p></div>
-      <div class="feature"><div class="icon">🔐</div><h3>Keychain keys</h3><p>API keys are kept in the macOS Keychain, never in a file.</p></div>
-      <div class="feature"><div class="icon">🎯</div><h3>Skills system</h3><p>Caveman · memory · mattpocock · custom — per role, click to invoke.</p></div>
+      <div class="feature"><div class="icon">01</div><h3>Real PTYs per role</h3><p>SwiftTerm, real terminal, with scrollback that survives daemon restarts.</p></div>
+      <div class="feature"><div class="icon">02</div><h3>Shared event bus</h3><p>SQLite-backed pub/sub. Fuzzy topic match. Auto inter-agent reactions.</p></div>
+      <div class="feature"><div class="icon">03</div><h3>PM auto-orchestration</h3><p>Type a feature. PM picks which roles act, assigns scoped tasks, only those wake up.</p></div>
+      <div class="feature"><div class="icon">04</div><h3>Idle watcher</h3><p>Daemon detects when a role finishes and publishes its announced events.</p></div>
+      <div class="feature"><div class="icon">05</div><h3>Bottleneck detector</h3><p>Global "Next Action" bar always tells you which role is blocking the team.</p></div>
+      <div class="feature"><div class="icon">06</div><h3>Pluggable LLMs</h3><p>Anthropic · Gemini · Ollama, per-role. Run local. Or hybrid. Your call.</p></div>
+      <div class="feature"><div class="icon">07</div><h3>MCP server included</h3><p>Stdio MCP — drive Usta's bus from any MCP-compatible client.</p></div>
+      <div class="feature"><div class="icon">08</div><h3>Keychain keys</h3><p>API keys are kept in the macOS Keychain, never in a file.</p></div>
+      <div class="feature"><div class="icon">09</div><h3>Skills system</h3><p>Caveman · memory · mattpocock · custom — per role, click to invoke.</p></div>
     </div>
   </div>
 </section>
@@ -248,18 +278,18 @@
     <h2>Whatever the project asks for.</h2>
     <p class="lead">Roles aren't a fixed menu — PM picks them per workspace. Common ones it tends to draft:</p>
     <div class="roles">
-      <span class="role"><span class="em">🎨</span>Frontend</span>
-      <span class="role"><span class="em">⚙️</span>Backend</span>
-      <span class="role"><span class="em">🎭</span>UI/UX</span>
-      <span class="role"><span class="em">✨</span>Animation</span>
-      <span class="role"><span class="em">🧪</span>QA</span>
-      <span class="role"><span class="em">🚀</span>DevOps</span>
-      <span class="role"><span class="em">🗄️</span>DBA</span>
-      <span class="role"><span class="em">🔒</span>Security</span>
-      <span class="role"><span class="em">📚</span>Docs</span>
-      <span class="role"><span class="em">📱</span>Mobile</span>
-      <span class="role"><span class="em">📊</span>Data</span>
-      <span class="role"><span class="em">🔬</span>Research</span>
+      <span class="role">Frontend</span>
+      <span class="role">Backend</span>
+      <span class="role">UI/UX</span>
+      <span class="role">Animation</span>
+      <span class="role">QA</span>
+      <span class="role">DevOps</span>
+      <span class="role">DBA</span>
+      <span class="role">Security</span>
+      <span class="role">Docs</span>
+      <span class="role">Mobile</span>
+      <span class="role">Data</span>
+      <span class="role">Research</span>
       <span class="role">… and anything else</span>
     </div>
   </div>

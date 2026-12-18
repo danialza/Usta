@@ -234,7 +234,7 @@ struct AttachmentBar: View {
                             }
                             .padding(.horizontal, 10).padding(.vertical, 8)
                             .background(UstaTheme.cell)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium))
                         }
                     }
                     .padding(.vertical, 1)
@@ -247,8 +247,8 @@ struct AttachmentBar: View {
             handleDrop(providers); return true
         }
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(UstaTheme.accentTeal, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+            RoundedRectangle(cornerRadius: UstaTheme.radiusMedium)
+                .stroke(UstaTheme.signal, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
                 .opacity(targeted ? 1 : 0)
                 .allowsHitTesting(false)
         )
@@ -261,7 +261,7 @@ struct AttachmentBar: View {
                     .font(.system(size: 12))
             }
             .buttonStyle(.plain)
-            .foregroundStyle(UstaTheme.accentTeal)
+            .foregroundStyle(UstaTheme.signal)
 
             Button { pasteFromClipboard() } label: {
                 Label("Paste", systemImage: "doc.on.clipboard")
@@ -284,14 +284,14 @@ struct AttachmentBar: View {
                 Image(nsImage: t)
                     .resizable().aspectRatio(contentMode: .fill)
                     .frame(width: 30, height: 30)
-                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                    .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall))
             } else {
                 Image(systemName: att.icon)
                     .font(.system(size: 14))
-                    .foregroundStyle(UstaTheme.accentTeal)
+                    .foregroundStyle(UstaTheme.signal)
                     .frame(width: 30, height: 30)
                     .background(UstaTheme.panel)
-                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                    .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall))
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(att.filename)
@@ -314,8 +314,8 @@ struct AttachmentBar: View {
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
         .background(UstaTheme.cell)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(UstaTheme.border))
+        .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium))
+        .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium).stroke(UstaTheme.border))
         .help(att.extractedText.isEmpty ? att.filename
               : "\(att.filename)\n\n\(att.extractedText.prefix(280))…")
     }
@@ -478,7 +478,7 @@ struct DictationButton: View {
         } label: {
             Image(systemName: dictation.recording ? "mic.fill" : "mic")
                 .font(.system(size: 13))
-                .foregroundStyle(dictation.recording ? UstaTheme.accentPink : UstaTheme.dim)
+                .foregroundStyle(dictation.recording ? UstaTheme.danger : UstaTheme.dim)
                 .symbolEffect(.pulse, isActive: dictation.recording)
         }
         .buttonStyle(.plain)

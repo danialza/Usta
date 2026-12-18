@@ -206,7 +206,7 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Settings").font(.title2.bold())
+                Text("Settings").font(UstaTheme.display(19))
 
                 InstalledToolsBox()
                 daemonBox
@@ -214,7 +214,7 @@ struct SettingsView: View {
                 if !settings.keysSaved {
                     Label("macOS didn't let Usta use the Keychain, so API keys are not saved. Unlock it or allow access, then reopen Usta.",
                           systemImage: "exclamationmark.triangle.fill")
-                        .font(.callout).foregroundStyle(.orange)
+                        .font(.callout).foregroundStyle(UstaTheme.warn)
                 }
                 anthropicBox
                 openaiBox
@@ -222,7 +222,7 @@ struct SettingsView: View {
                 ollamaBox
 
                 if let s = status {
-                    Text(s).font(.caption).foregroundStyle(.green)
+                    Text(s).font(.caption).foregroundStyle(UstaTheme.ok)
                 }
             }
             .padding(24)
@@ -332,7 +332,7 @@ struct SettingsView: View {
     private var legacyImportBox: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: "key.horizontal.fill").foregroundStyle(UstaTheme.accentAmber)
+                Image(systemName: "key.horizontal.fill").foregroundStyle(UstaTheme.caution)
                 Text("Saved keys from an older version").font(.system(size: 13, weight: .semibold))
             }
             Text("Usta used to store each key as its own keychain item, which made macOS ask for your login password on every launch. Import them once and that stops for good.")
@@ -350,7 +350,7 @@ struct SettingsView: View {
                                        : "Nothing to import (you can just paste your keys below)."
                     }
                 }
-                .buttonStyle(.borderedProminent).controlSize(.small)
+                .buttonStyle(.ustaPrimary).controlSize(.small)
                 .disabled(importing)
                 Button("Ignore") { legacyKeysPresent = false }
                     .buttonStyle(.plain).font(.system(size: 11))
@@ -358,10 +358,10 @@ struct SettingsView: View {
             }
         }
         .padding(14)
-        .background(UstaTheme.accentAmber.opacity(0.08))
+        .background(UstaTheme.caution.opacity(0.08))
         .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium))
         .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium)
-            .stroke(UstaTheme.accentAmber.opacity(0.35)))
+            .stroke(UstaTheme.caution.opacity(0.35)))
     }
 
     private var anthropicBox: some View {
@@ -449,7 +449,7 @@ struct SettingsView: View {
                 }
                 if !ollama.reachable {
                     Text("⚠︎ Ollama not running. Install: `brew install ollama` then `brew services start ollama` (or open Ollama.app).")
-                        .font(.caption2).foregroundStyle(.orange)
+                        .font(.caption2).foregroundStyle(UstaTheme.warn)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text("Fast/tiny: qwen2.5-coder:1.5b (~1GB) — has tool-calling. Bigger: 7b, llama3.1:8b. Ollama is local & free, runs separately from Usta.")

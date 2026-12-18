@@ -12,49 +12,50 @@
 <link rel="icon" type="image/png" href="../usta-icon.png" />
 <style>
   :root{
-    --bg:#050810; --bg2:#0a0b18; --panel:#0e1124; --panel2:#141838;
-    --ink:#F0F1F7; --mute:#9aa0bf; --dim:#6b7095;
-    --teal:#3DECFF; --blue:#5A9DFF; --violet:#8B7CF6; --pink:#F45BA5;
-    --line:rgba(255,255,255,.07);
-    --grad: linear-gradient(90deg,var(--teal),var(--violet),var(--pink));
+    --bg:#111110; --bg2:#0C0C0B; --panel:#181817; --panel2:#1F1F1D;
+    --ink:#EDEBE4; --mute:#A3A198; --dim:#72716A;
+    --signal:#FFC400; --on-signal:#161200; --ok:#4FB477; --bad:#E5534B;
+    --line:#30302C;
+    --display:"SF Pro Expanded","Helvetica Neue",-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
   }
   *{box-sizing:border-box}
   html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Inter","SF Pro Display","Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased;line-height:1.6}
-  a{color:var(--teal);text-decoration:none}
+  a{color:var(--signal);text-decoration:none}
   a:hover{text-decoration:underline}
   .wrap{max-width:920px;margin:0 auto;padding:0 24px}
   /* nav */
-  nav{position:sticky;top:0;z-index:50;backdrop-filter:blur(14px);background:rgba(5,8,16,.7);border-bottom:1px solid var(--line)}
+  nav{position:sticky;top:0;z-index:50;backdrop-filter:blur(14px);background:var(--bg);border-bottom:1px solid var(--line)}
   nav .row{max-width:1180px;margin:0 auto;padding:0 24px;display:flex;align-items:center;justify-content:space-between;height:64px}
   nav .brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:-.5px;font-size:18px}
   nav .brand img{width:28px;height:28px}
   nav .links{display:flex;gap:24px;font-size:14px;color:var(--mute)}
   nav .links a{color:var(--mute)}
   nav .links a:hover{color:var(--ink);text-decoration:none}
-  nav .cta{background:var(--ink);color:#0a0b18;padding:9px 16px;border-radius:10px;font-weight:600;font-size:14px}
+  nav .cta{background:var(--ink);color:var(--on-signal);padding:9px 16px;border-radius:10px;font-weight:600;font-size:14px}
   nav .cta:hover{text-decoration:none;background:#fff}
   /* header */
   header{padding:80px 0 40px;text-align:center}
-  .eyebrow{display:inline-block;font-size:12px;letter-spacing:2px;text-transform:uppercase;color:var(--teal);margin-bottom:14px}
+  .eyebrow{display:inline-block;font-size:12px;letter-spacing:2px;text-transform:uppercase;color:var(--signal);margin-bottom:14px}
   h1{font-size:clamp(36px,6vw,64px);line-height:1.05;letter-spacing:-2px;font-weight:800;margin:0 0 18px}
   h1 .grad{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
   .lede{font-size:18px;color:var(--mute);max-width:640px;margin:0 auto}
   /* toc */
   .toc{margin:40px auto 0;padding:24px 28px;border-radius:14px;background:var(--panel);border:1px solid var(--line);text-align:left}
-  .toc h3{margin:0 0 16px;font-size:13px;letter-spacing:2px;text-transform:uppercase;color:var(--teal);font-weight:700}
+  .toc h3{margin:0 0 16px;font-size:13px;letter-spacing:2px;text-transform:uppercase;color:var(--signal);font-weight:700}
   .toc ol{margin:0;padding-left:22px;color:var(--mute);font-size:15px;line-height:2}
   .toc ol a{color:var(--ink)}
-  .toc ol a:hover{color:var(--teal);text-decoration:none}
+  .toc ol a:hover{color:var(--signal);text-decoration:none}
   /* steps */
   .step{padding:64px 0;border-bottom:1px solid var(--line)}
   .step:last-of-type{border-bottom:none}
-  .step .num{font-size:13px;color:var(--teal);letter-spacing:2px;text-transform:uppercase;font-weight:700;margin-bottom:10px}
+  .step .num{font-size:13px;color:var(--signal);letter-spacing:2px;text-transform:uppercase;font-weight:700;margin-bottom:10px}
   .step h2{font-size:clamp(28px,4vw,40px);letter-spacing:-1px;margin:0 0 14px;font-weight:800;line-height:1.15}
   .step h2 .grad{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
-  .step p{font-size:16px;color:#cdd0e0;margin:0 0 14px}
+  .step p{font-size:16px;color:var(--mute);margin:0 0 14px}
   .step p strong{color:var(--ink)}
-  .step code{background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:6px;padding:2px 7px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;color:var(--teal)}
-  .step ul{margin:14px 0;padding-left:22px;color:#cdd0e0;font-size:15px}
+  .step code{background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:6px;padding:2px 7px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;color:var(--signal)}
+  .step ul{margin:14px 0;padding-left:22px;color:var(--mute);font-size:15px}
   .step ul li{margin:6px 0}
   .shot{margin:28px 0 12px;border-radius:14px;overflow:hidden;border:1px solid var(--line);box-shadow:0 40px 70px -30px rgba(0,0,0,.6)}
   .shot img{display:block;width:100%;height:auto}
@@ -62,16 +63,16 @@
   .shot.small{max-width:540px;margin-left:auto;margin-right:auto}
   .caption{font-size:13px;color:var(--dim);text-align:center;margin-top:-2px;margin-bottom:0}
   /* call-out */
-  .tip{margin:20px 0;padding:16px 20px;border-radius:10px;border:1px solid rgba(61,236,255,.2);background:rgba(61,236,255,.04);color:#cdd0e0;font-size:15px}
-  .tip strong{color:var(--teal)}
+  .tip{margin:20px 0;padding:16px 20px;border-radius:10px;border:1px solid transparent;background:transparent;color:var(--mute);font-size:15px}
+  .tip strong{color:var(--signal)}
   /* final */
   .finalcta{padding:100px 0;text-align:center;position:relative;overflow:hidden}
-  .finalcta::before{content:"";position:absolute;inset:0;background:radial-gradient(ellipse at center,rgba(139,124,246,.15),transparent 70%);pointer-events:none}
+  .finalcta::before{content:"";position:absolute;inset:0;background:radial-gradient(ellipse at center,transparent,transparent 70%);pointer-events:none}
   .finalcta h2{font-size:clamp(28px,4vw,44px);letter-spacing:-1px;margin:0 0 18px;font-weight:800}
   .finalcta .ctas{display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
   .btn{display:inline-flex;align-items:center;gap:8px;padding:14px 26px;border-radius:12px;font-weight:600;font-size:15px;transition:transform .15s}
   .btn:hover{text-decoration:none;transform:translateY(-1px)}
-  .btn.primary{background:var(--ink);color:#0a0b18}
+  .btn.primary{background:var(--ink);color:var(--on-signal)}
   .btn.primary:hover{background:#fff}
   .btn.ghost{background:rgba(255,255,255,.04);border:1px solid var(--line);color:var(--ink)}
   /* footer */
@@ -82,6 +83,35 @@
     nav .links{display:none}
     .step{padding:48px 0}
   }
+
+  /* Workshop look: flat, squared, one signal colour. */
+  h1,h2,h3,nav .brand{font-family:var(--display);font-stretch:expanded}
+  h1{font-weight:900;letter-spacing:-1.5px}
+  h1 .grad,h2 .grad,.step h2 .grad{background:none;-webkit-background-clip:border-box;background-clip:border-box;color:var(--signal)}
+  .eyebrow,.step-num,.step .num,.toc h3,.chip .k,.pill{font-family:var(--mono);font-weight:600}
+  nav{backdrop-filter:none;background:var(--bg)}
+  nav .brand{letter-spacing:2px;text-transform:uppercase;font-weight:900;font-size:15px}
+  nav .cta,.btn.primary{background:var(--signal);color:var(--on-signal);box-shadow:none;border-radius:4px;font-weight:700}
+  nav .cta:hover,.btn.primary:hover{background:#FFD23D;box-shadow:none}
+  .btn{border-radius:4px}
+  .btn.ghost{background:var(--panel2);border:1px solid #4A4A44}
+  .btn.ghost:hover{background:#2A2A27}
+  .hero::before,.hero::after,.finalcta::before,.shot .glow,.shot::before{display:none}
+  .hero{text-align:left}
+  .hero .sub{margin-left:0}
+  .hero .ctas{justify-content:flex-start}
+  .hero h1{border-bottom:2px solid var(--signal);padding-bottom:28px}
+  .pill{border-radius:3px;background:var(--panel)}
+  .pill .dot{border-radius:1px;box-shadow:none}
+  .shot,.step .shot{border-radius:8px;box-shadow:none;border:1px solid var(--line)}
+  .compare .card,.feature,.chip,.term,.toc{border-radius:6px}
+  .compare .bad{border-color:var(--line);background:var(--panel)}
+  .compare .good{border-color:var(--signal);background:var(--panel)}
+  .feature{background:var(--panel)}
+  .feature:hover{transform:none;border-color:var(--signal)}
+  .feature .icon{width:auto;height:auto;background:none;border-radius:0;justify-content:flex-start;font-family:var(--mono);font-size:12px;font-weight:600;color:var(--signal);letter-spacing:1px;margin-bottom:14px}
+  .role{border-radius:3px;font-family:var(--mono);font-size:13px;background:var(--panel)}
+  .term{background:var(--bg2);color:var(--ink)}
 </style>
 </head>
 <body>

@@ -4,6 +4,6 @@ import SwiftUI
 /// (SwiftUI LinearGradient is hardware-accelerated and free).
 struct BrandBackground: View {
     var body: some View {
-        UstaTheme.smoothBackground
+        UstaTheme.bg
     }
 }

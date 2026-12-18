@@ -80,13 +80,13 @@ struct UpdateBanner: View {
         if let up = checker.available {
             HStack(spacing: 10) {
                 Image(systemName: "sparkles")
-                    .foregroundStyle(UstaTheme.accentTeal)
+                    .foregroundStyle(UstaTheme.signal)
                 Text("Usta \(up.version) is out — you're on \(checker.currentVersion)")
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(UstaTheme.ink)
                 Spacer()
                 Button("Release notes") { NSWorkspace.shared.open(up.url) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.ustaPrimary)
                     .controlSize(.small)
                 Button("Skip") { checker.skip(up.version) }
                     .buttonStyle(.plain)
@@ -95,8 +95,8 @@ struct UpdateBanner: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
-            .background(UstaTheme.accentTeal.opacity(0.12))
-            .overlay(Rectangle().frame(height: 1).foregroundStyle(UstaTheme.accentTeal.opacity(0.3)), alignment: .bottom)
+            .background(UstaTheme.signal.opacity(0.12))
+            .overlay(Rectangle().frame(height: 1).foregroundStyle(UstaTheme.signal.opacity(0.3)), alignment: .bottom)
         }
     }
 }

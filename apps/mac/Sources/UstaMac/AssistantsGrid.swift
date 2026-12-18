@@ -177,9 +177,9 @@ struct AssistantsGrid: View {
                         .opacity(isVisible ? 1 : 0)
                         .allowsHitTesting(isVisible)
                         .background(UstaTheme.cell)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 10)
+                            RoundedRectangle(cornerRadius: UstaTheme.radiusMedium)
                                 .stroke(UstaTheme.roleColor(for: role.name).opacity(0.35))
                         )
                     }
@@ -199,10 +199,10 @@ struct AssistantsGrid: View {
 
     private func stateColor(_ s: WorkspaceBus.RoleState) -> Color {
         switch s {
-        case .pending: return .gray
-        case .ready:   return .blue
-        case .working: return .orange
-        case .done:    return .green
+        case .pending: return UstaTheme.dim2
+        case .ready:   return UstaTheme.info
+        case .working: return UstaTheme.warn
+        case .done:    return UstaTheme.ok
         }
     }
 
