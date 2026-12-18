@@ -12,7 +12,7 @@ struct CommandReviewSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Label("“\(projectName)” wants to run things on your Mac", systemImage: "hand.raised.fill")
-                .font(.title3.bold())
+                .font(UstaTheme.display(15))
             Text("These come from files inside the project (.usta/roles), not from Usta. Allow only what you recognise. If one changes later, Usta asks again.")
                 .font(.callout).foregroundStyle(UstaTheme.dim)
                 .fixedSize(horizontal: false, vertical: true)
@@ -49,8 +49,8 @@ struct CommandReviewSheet: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(UstaTheme.cell)
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(UstaTheme.border))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium).stroke(UstaTheme.border))
+        .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium))
     }
 
     /// Spell out characters that could hide or reorder part of a command.
@@ -76,14 +76,14 @@ struct CommandReviewBanner: View {
     var body: some View {
         if !bus.review.isEmpty {
             HStack(spacing: 8) {
-                Image(systemName: "hand.raised.fill").foregroundStyle(UstaTheme.accentAmber)
+                Image(systemName: "hand.raised.fill").foregroundStyle(UstaTheme.caution)
                 Text("This project wants to run its own commands. They wait for your OK.")
                     .font(.system(size: 12))
                 Spacer()
                 Button("Review…", action: onReview).controlSize(.small)
             }
             .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(UstaTheme.accentAmber.opacity(0.10))
+            .background(UstaTheme.caution.opacity(0.10))
         }
     }
 }

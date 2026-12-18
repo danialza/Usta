@@ -15,14 +15,14 @@ struct CostDashboard: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Image(systemName: "dollarsign.circle.fill")
-                    .foregroundStyle(UstaTheme.accentTeal)
-                Text("Team cost").font(.title3.weight(.semibold))
+                    .foregroundStyle(UstaTheme.signal)
+                Text("Team cost").font(UstaTheme.display(15))
                 if let r = report {
                     Text(String(format: "$%.2f total", r.totalUsd))
                         .font(.system(size: 13, weight: .bold, design: .monospaced))
                         .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(UstaTheme.accentTeal.opacity(0.15))
-                        .clipShape(Capsule())
+                        .background(UstaTheme.signal.opacity(0.15))
+                        .clipShape(UstaTheme.chip)
                 }
                 Spacer()
                 Button {
@@ -85,7 +85,7 @@ struct CostDashboard: View {
                 Text(rc.vendor)
                     .font(.system(size: 9, weight: .medium))
                     .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(UstaTheme.cell).clipShape(Capsule())
+                    .background(UstaTheme.cell).clipShape(UstaTheme.chip)
                     .foregroundStyle(UstaTheme.dim)
                 Spacer()
                 Text(String(format: "$%.3f", rc.costUsd))
@@ -93,8 +93,8 @@ struct CostDashboard: View {
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(UstaTheme.cell)
-                    Capsule()
+                    UstaTheme.chip.fill(UstaTheme.cell)
+                    UstaTheme.chip
                         .fill(UstaTheme.roleColor(for: rc.role))
                         .frame(width: max(3, geo.size.width * (maxCost > 0 ? rc.costUsd / maxCost : 0)))
                 }

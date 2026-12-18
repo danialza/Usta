@@ -37,6 +37,8 @@ struct ContentView: View {
         }
         .task { await updates.checkOnLaunch() }
         .preferredColorScheme(.dark)
+        .tint(UstaTheme.signal)
+        .foregroundStyle(UstaTheme.ink)
         .background(BrandBackground().ignoresSafeArea())
         .background(ChromelessWindow())
         .sheet(isPresented: $showNewProject) {
@@ -66,13 +68,13 @@ struct ContentView: View {
     private var statusHeader: some View {
         HStack(spacing: 8) {
             UstaLogo(size: 22)
-            Text("Usta").font(.headline)
+            Text("USTA").font(UstaTheme.display(13, .black)).tracking(2.5)
             Spacer()
-            Circle()
-                .fill(client.connected ? Color.green : Color.red)
-                .frame(width: 8, height: 8)
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(client.connected ? UstaTheme.ok : UstaTheme.danger)
+                .frame(width: 7, height: 7)
             Text(client.daemonVersion.map { "v\($0)" } ?? "—")
-                .font(.caption2).foregroundStyle(UstaTheme.dim)
+                .font(UstaTheme.label(10)).foregroundStyle(UstaTheme.dim)
             Button { showSettings = true } label: {
                 Image(systemName: "gearshape").font(.caption)
             }
@@ -134,7 +136,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(title.uppercased())
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(UstaTheme.label(10))
                     .foregroundStyle(UstaTheme.dim2)
                     .tracking(1)
                 Spacer()
@@ -164,7 +166,7 @@ struct ContentView: View {
                 Text("Pick a workspace from the sidebar.")
                     .foregroundStyle(UstaTheme.dim)
                 if let err = client.lastError {
-                    Text(err).font(.caption).foregroundStyle(.red).padding(.top, 8)
+                    Text(err).font(.caption).foregroundStyle(UstaTheme.danger).padding(.top, 8)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -198,10 +200,11 @@ struct WorkspaceRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "folder.fill").foregroundStyle(.tint)
+            Image(systemName: selected ? "folder.fill" : "folder")
+                .foregroundStyle(selected ? UstaTheme.signal : UstaTheme.dim)
             VStack(alignment: .leading, spacing: 2) {
-                Text(ws.name).font(.system(size: 13, weight: .medium))
-                Text(ws.path).font(.system(size: 11))
+                Text(ws.name).font(.system(size: 13, weight: .semibold))
+                Text(ws.path).font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(UstaTheme.dim).lineLimit(1)
             }
             Spacer(minLength: 0)
@@ -217,8 +220,11 @@ struct WorkspaceRow: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(selected ? UstaTheme.border : Color.clear)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .background(selected ? UstaTheme.cell : Color.clear)
+        .overlay(alignment: .leading) {
+            if selected { Rectangle().fill(UstaTheme.signal).frame(width: 2) }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall))
         .contentShape(Rectangle())
         .onTapGesture { onTap() }
         .onHover { hover = $0 }
@@ -280,56 +286,62 @@ struct WelcomeView: View {
             }
 
             // Layer 3 — true-centered hero
-            VStack(spacing: 22) {
-                UstaLogo(size: 96)
-                Text("Welcome to Usta").font(.system(size: 32, weight: .semibold))
-                Text("Your AI engineering team, on your desktop")
-                    .font(.system(size: 14))
-                    .foregroundStyle(UstaTheme.dim)
-                HStack(spacing: 18) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .center, spacing: 18) {
+                    UstaLogo(size: 72)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("USTA").font(UstaTheme.display(44, .black)).tracking(4)
+                        Text("YOUR AI ENGINEERING TEAM, ON YOUR DESKTOP")
+                            .font(UstaTheme.label(11)).tracking(1.5)
+                            .foregroundStyle(UstaTheme.dim)
+                    }
+                }
+                Rectangle().fill(UstaTheme.signal).frame(height: 2)
+                    .padding(.top, 22).padding(.bottom, 22)
+                HStack(spacing: 12) {
                     welcomeCard(
-                        icon: "folder.badge.plus",
+                        step: "01", icon: "folder.badge.plus",
                         title: "Open Existing Project",
                         desc: "Point at a folder. Usta analyzes the codebase and suggests a team of specialists tailored to your stack.",
                         action: onOpen
                     )
                     welcomeCard(
-                        icon: "sparkles",
+                        step: "02", icon: "hammer",
                         title: "Start From Scratch",
                         desc: "Describe what you want to build. PM agent picks a stack, scaffolds the project, and spawns the assistant team.",
                         action: onNew
                     )
                     welcomeCard(
-                        icon: "person.3.fill",
+                        step: "03", icon: "person.3",
                         title: "Use a Ready-made Team",
                         desc: "Web app or API service: pick a team, pick a folder, start. Nothing to plan first.",
                         action: onTeams
                     )
                 }
-                .frame(maxWidth: 900)
-                .padding(.top, 8)
                 Button(action: onDemo) {
-                    Label("Watch the demo — no API key needed", systemImage: "play.circle.fill")
-                        .font(.system(size: 13, weight: .medium))
+                    Label("Watch the demo — no API key needed", systemImage: "play.fill")
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(UstaTheme.accentTeal)
-                .padding(.top, 4)
+                .buttonStyle(.ustaSecondary)
+                .padding(.top, 18)
                 .help("Creates a demo workspace and replays a real team run on the event bus — see the orchestration before configuring anything.")
             }
+            .frame(maxWidth: 900)
             .padding(.horizontal, 40)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         }
     }
 
-    private func welcomeCard(icon: String, title: String, desc: String,
+    private func welcomeCard(step: String, icon: String, title: String, desc: String,
                              disabled: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 12) {
-                Image(systemName: icon).font(.system(size: 28))
-                    .foregroundStyle(.tint)
-                    .frame(height: 34)
-                Text(title).font(.system(size: 16, weight: .semibold))
+                HStack {
+                    Text(step).font(UstaTheme.label(11)).foregroundStyle(UstaTheme.signal)
+                    Spacer()
+                    Image(systemName: icon).font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(UstaTheme.dim)
+                }
+                Text(title).font(UstaTheme.display(14, .bold))
                 Text(desc).font(.system(size: 12)).foregroundStyle(UstaTheme.dim)
                     .lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -339,11 +351,10 @@ struct WelcomeView: View {
             .frame(maxWidth: .infinity, minHeight: 150, maxHeight: 180, alignment: .topLeading)
             .background(UstaTheme.panel)
             .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke(disabled ? UstaTheme.border : Color.accentColor.opacity(0.6),
-                            lineWidth: disabled ? 1 : 1.2)
+                RoundedRectangle(cornerRadius: UstaTheme.radiusLarge)
+                    .strokeBorder(UstaTheme.border, lineWidth: 1)
             )
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusLarge))
         }
         .buttonStyle(.plain)
         .opacity(disabled ? 0.55 : 1.0)
@@ -607,7 +618,7 @@ struct WorkspaceDetailView: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "questionmark.bubble.fill").foregroundStyle(.tint)
-                Text("Grill more — refine the project").font(.headline)
+                Text("Grill more — refine the project").font(UstaTheme.display(13))
                 Spacer()
                 Button("Close") { showGrillMore = false }.buttonStyle(.borderless)
             }.padding(14)
@@ -632,9 +643,9 @@ struct WorkspaceDetailView: View {
                                         Button { grillMoreAns[q.id] = selected ? "" : opt } label: {
                                             Text(opt).font(.caption)
                                                 .padding(.horizontal, 10).padding(.vertical, 4)
-                                                .background(selected ? Color.accentColor.opacity(0.25) : UstaTheme.cell)
-                                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(selected ? Color.accentColor : UstaTheme.border))
-                                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                                .background(selected ? UstaTheme.signal.opacity(0.25) : UstaTheme.cell)
+                                                .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusLarge).stroke(selected ? UstaTheme.signal : UstaTheme.border))
+                                                .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusLarge))
                                                 .foregroundStyle(.primary)
                                         }.buttonStyle(.plain)
                                     }
@@ -647,13 +658,13 @@ struct WorkspaceDetailView: View {
                                             set: { grillMoreAns[q.id] = $0 }))
                                     .textFieldStyle(.plain).font(.system(size: 12))
                                     .padding(8).background(UstaTheme.cell)
-                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(UstaTheme.border))
+                                    .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall).stroke(UstaTheme.border))
                             }
                         }
                         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                         .background(UstaTheme.cell.opacity(0.5))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(UstaTheme.border))
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium).stroke(UstaTheme.border))
+                        .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium))
                     }
                 }.padding(18)
             }
@@ -663,7 +674,7 @@ struct WorkspaceDetailView: View {
                 Button {
                     Task { await applyGrillMore() }
                 } label: { Label("Apply Answers", systemImage: "sparkles") }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.ustaPrimary)
                 .disabled(grillMoreAns.values.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty })
             }.padding(14)
         }
@@ -788,13 +799,13 @@ struct WorkspaceDetailView: View {
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)
                 .background(UstaTheme.cell.opacity(0.4))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall))
             }
             .buttonStyle(.plain)
         } else {
             VStack(alignment: .leading, spacing: 6) {
               HStack(spacing: 6) {
-                Image(systemName: "lightbulb.fill").foregroundStyle(.yellow)
+                Image(systemName: "lightbulb.fill").foregroundStyle(UstaTheme.caution)
                 TextField("Describe the new feature or change…", text: $newFeatureText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
@@ -807,7 +818,7 @@ struct WorkspaceDetailView: View {
                 }
                 .pickerStyle(.menu).fixedSize()
                 Button("Send") { submitNewFeature() }
-                    .buttonStyle(.borderedProminent).controlSize(.small)
+                    .buttonStyle(.ustaPrimary).controlSize(.small)
                     .disabled(newFeatureText.trimmingCharacters(in: .whitespaces).isEmpty
                               && featureAttachments.isEmpty)
                 Button {
@@ -820,9 +831,9 @@ struct WorkspaceDetailView: View {
               AttachmentBar(attachments: $featureAttachments, compact: true)
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(Color.yellow.opacity(0.08))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.yellow.opacity(0.4)))
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .background(UstaTheme.caution.opacity(0.08))
+            .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall).stroke(UstaTheme.caution.opacity(0.4)))
+            .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall))
         }
     }
 
@@ -877,26 +888,26 @@ struct WorkspaceDetailView: View {
 
         let (icon, color, title, body): (String, Color, String, String) = {
             if let w = working.first {
-                return ("clock.arrow.circlepath", .orange, "Working",
+                return ("clock.arrow.circlepath", UstaTheme.warn, "Working",
                         "@\(w) is running. Click bar to open its pane.")
             }
             if let r = ready.first {
-                return ("arrow.right.circle.fill", .accentColor, "Do next",
+                return ("arrow.right.circle.fill", UstaTheme.signal, "Do next",
                         "@\(r) is ready. Click ▶ Run or open its pane and Send.")
             }
             if done.count == total {
-                return ("checkmark.seal.fill", .green, "All done",
+                return ("checkmark.seal.fill", UstaTheme.ok, "All done",
                         "Every role published its outputs. Clean checkpoint.")
             }
             if let bn = bus.bottleneck() {
                 if bn.cycle {
-                    return ("arrow.triangle.2.circlepath", .yellow, "Cycle — break it",
+                    return ("arrow.triangle.2.circlepath", UstaTheme.caution, "Cycle — break it",
                             "All pending roles wait on each other. Open @\(bn.name) (blocks \(bn.dependents) other(s)) and type the next prompt manually.")
                 }
-                return ("hand.point.right.fill", .yellow, "Unblock @\(bn.name)",
+                return ("hand.point.right.fill", UstaTheme.caution, "Unblock @\(bn.name)",
                         "@\(bn.name) blocks \(bn.dependents) other role(s). Click bar to open its pane, then Send or type into its terminal.")
             }
-            return ("ellipsis.circle", .gray, "Idle", "Nothing ready. Click Refresh.")
+            return ("ellipsis.circle", UstaTheme.dim2, "Idle", "Nothing ready. Click Refresh.")
         }()
 
         let content = HStack(spacing: 10) {
@@ -915,8 +926,8 @@ struct WorkspaceDetailView: View {
                         Text("Open @\(r)").font(.system(size: 11, weight: .medium))
                     }
                     .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(Color.accentColor).foregroundStyle(.white)
-                    .clipShape(Capsule())
+                    .background(UstaTheme.signal).foregroundStyle(UstaTheme.onSignal)
+                    .clipShape(UstaTheme.chip)
                 }
                 .buttonStyle(.plain)
                 .help("Open @\(r) full-screen. Review its prompt, then Send.")
@@ -939,8 +950,8 @@ struct WorkspaceDetailView: View {
                             Text("Mark @\(f) done").font(.system(size: 11, weight: .medium))
                         }
                         .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(Color.green).foregroundStyle(.white)
-                        .clipShape(Capsule())
+                        .background(UstaTheme.ok).foregroundStyle(UstaTheme.onSignal)
+                        .clipShape(UstaTheme.chip)
                     }
                     .buttonStyle(.plain)
                     .help("Force-publish remaining topics for @\(f): \(unpub.joined(separator: ", "))")
@@ -954,9 +965,9 @@ struct WorkspaceDetailView: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(color.opacity(0.10))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(color.opacity(0.40)))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium).stroke(color.opacity(0.40)))
+        .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium))
+        .contentShape(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium))
 
         return content.onTapGesture {
             if let f = focusName, let r = roles.first(where: { $0.name == f }) {
@@ -1284,7 +1295,7 @@ struct WorkspaceDetailView: View {
             } label: {
                 Label("Open the first one", systemImage: "plus")
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.ustaPrimary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -1307,12 +1318,12 @@ struct WorkspaceDetailView: View {
     @ViewBuilder
     private var applyTeamSheet: some View {
         VStack(spacing: 16) {
-            Text("Apply Team").font(.title2.bold())
+            Text("Apply Team").font(UstaTheme.display(19))
             Text("Usta will read \(ws.name) and write a team for it to .usta/roles/. It plans with your Claude plan or an API key, and takes a minute or two.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(UstaTheme.dim)
             if let r = applyResult {
-                Text(r).font(.caption).foregroundStyle(.green)
+                Text(r).font(.caption).foregroundStyle(UstaTheme.ok)
             }
             HStack {
                 Button("Cancel") { showApplyTeam = false; applyResult = nil }
@@ -1423,10 +1434,10 @@ struct RoleChipAll: View {
         Button(action: onTap) {
             Text("All").font(.system(size: 11, weight: .medium))
                 .padding(.horizontal, 12).padding(.vertical, 5)
-                .background(selected ? Color.accentColor.opacity(0.3) : UstaTheme.panel)
-                .overlay(Capsule().stroke(selected ? Color.accentColor : UstaTheme.border,
+                .background(selected ? UstaTheme.signal.opacity(0.3) : UstaTheme.panel)
+                .overlay(UstaTheme.chip.stroke(selected ? UstaTheme.signal : UstaTheme.border,
                                           lineWidth: selected ? 1.2 : 1))
-                .clipShape(Capsule())
+                .clipShape(UstaTheme.chip)
         }
         .buttonStyle(.plain)
     }
@@ -1441,14 +1452,9 @@ struct RoleChip: View {
         let working = bus.state(of: role.name) == .working
         Button(action: onTap) {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(UstaTheme.roleColor(for: role.name))
-                    .frame(width: 8, height: 8)
+                RoleGlyph(name: role.name, size: 16)
                     .opacity(working ? 0.7 : 1.0)         // static dim, no pulse
-                let emoji = role.emoji.isEmpty
-                    ? UstaTheme.roleEmoji(for: role.name, fallback: "•")
-                    : role.emoji
-                Text("\(emoji) \(role.name)")
+                Text(role.name)
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -1458,15 +1464,15 @@ struct RoleChip: View {
             .padding(.vertical, 5)
             .background(selected ? UstaTheme.roleColor(for: role.name).opacity(0.30)
                                 : UstaTheme.panel)
-            .overlay(Capsule().stroke(
-                working ? Color.red
+            .overlay(UstaTheme.chip.stroke(
+                working ? UstaTheme.danger
                     : (selected ? UstaTheme.roleColor(for: role.name) : UstaTheme.border),
                 lineWidth: working ? 1.6 : (selected ? 1.2 : 1)
             ))
             // The repeatForever pulse rings were rendering every frame
             // forever — they were the real CPU + perceived-lag source.
             // Replaced with a static red outline when working.
-            .clipShape(Capsule())
+            .clipShape(UstaTheme.chip)
         }
         .buttonStyle(.plain)
     }
@@ -1484,7 +1490,7 @@ struct TerminalCell: View {
                     .font(.caption).foregroundStyle(UstaTheme.dim).lineLimit(1)
                 Spacer()
                 Circle()
-                    .fill(session.alive ? Color.green : Color.gray)
+                    .fill(session.alive ? UstaTheme.ok : UstaTheme.dim2)
                     .frame(width: 6, height: 6)
                 Button(action: onClose) {
                     Image(systemName: "xmark").font(.caption2)
@@ -1501,22 +1507,21 @@ struct TerminalCell: View {
                 .clipped()
         }
         .background(UstaTheme.cell)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(UstaTheme.border))
+        .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium))
+        .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium).stroke(UstaTheme.border))
     }
 
     private var roleBadge: some View {
         let name = session.roleName ?? "terminal"
         let color = UstaTheme.roleColor(for: name)
-        let emoji = UstaTheme.roleEmoji(for: name, fallback: session.roleEmoji ?? "")
-        return HStack(spacing: 4) {
-            Text(emoji)
+        return HStack(spacing: 5) {
+            RoleGlyph(name: name, size: 14)
             Text(name)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.white)
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundStyle(color)
         }
-        .padding(.horizontal, 8).padding(.vertical, 3)
-        .background(color)
-        .clipShape(Capsule())
+        .padding(.horizontal, 6).padding(.vertical, 3)
+        .background(color.opacity(0.12))
+        .clipShape(UstaTheme.chip)
     }
 }

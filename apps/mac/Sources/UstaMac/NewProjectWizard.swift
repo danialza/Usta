@@ -46,7 +46,7 @@ struct NewProjectWizard: View {
     private var header: some View {
         HStack(spacing: 10) {
             Image(systemName: "sparkles").foregroundStyle(.tint)
-            Text("New Project").font(.headline)
+            Text("New Project").font(UstaTheme.display(13))
             Spacer()
             Button("Close") { dismiss() }
                 .buttonStyle(.borderless)
@@ -70,7 +70,7 @@ struct NewProjectWizard: View {
     private var describeStep: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("What do you want to build?")
-                .font(.title3.bold())
+                .font(UstaTheme.display(15))
             Text("Describe the project in 1–3 sentences — or drop in a mockup, spec or screen recording and let the team read it.")
                 .font(.callout).foregroundStyle(UstaTheme.dim)
             ZStack(alignment: .topTrailing) {
@@ -78,7 +78,7 @@ struct NewProjectWizard: View {
                     .scrollContentBackground(.hidden)
                     .padding(8)
                     .background(UstaTheme.cell)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(UstaTheme.border))
+                    .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall).stroke(UstaTheme.border))
                     .frame(minHeight: 140)
                     .font(.system(size: 13))
                 DictationButton(text: $idea)
@@ -98,14 +98,14 @@ struct NewProjectWizard: View {
                 }
                 .keyboardShortcut(.return, modifiers: [.command])
                 .disabled(working || idea.trimmingCharacters(in: .whitespaces).isEmpty)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.ustaPrimary)
             }
             if working {
                 Text("Planning the team. This can take a minute or two.")
                     .font(.caption).foregroundStyle(UstaTheme.dim)
             }
             if let e = errorMsg {
-                Text(e).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                Text(e).font(.caption).foregroundStyle(UstaTheme.danger).textSelection(.enabled)
             }
             Spacer()
         }
@@ -123,7 +123,7 @@ struct NewProjectWizard: View {
                 } label: {
                     HStack {
                         Image(systemName: p.available ? "checkmark.circle.fill" : "circle.slash")
-                            .foregroundStyle(p.available ? .green : .secondary)
+                            .foregroundStyle(p.available ? UstaTheme.ok : .secondary)
                         Text(ModelCatalog.label(p.name))
                     }
                 }
@@ -157,7 +157,7 @@ struct NewProjectWizard: View {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack(alignment: .top, spacing: 14) {
                         VStack(alignment: .leading) {
-                            Text(p.projectName).font(.title2.bold())
+                            Text(p.projectName).font(UstaTheme.display(19))
                             Text(p.projectSlug).font(.caption).foregroundStyle(UstaTheme.dim)
                         }
                         Spacer()
@@ -188,7 +188,7 @@ struct NewProjectWizard: View {
                         Button {
                             showAddRole = true
                         } label: { Label("Add Role", systemImage: "plus") }
-                            .buttonStyle(.bordered).controlSize(.small)
+                            .buttonStyle(.ustaSecondary).controlSize(.small)
                     }
                     VStack(spacing: 8) {
                         ForEach(p.team.indices, id: \.self) { i in
@@ -217,12 +217,12 @@ struct NewProjectWizard: View {
                 } label: {
                     Label("Refine with Grill", systemImage: "questionmark.bubble")
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.ustaSecondary)
                 .disabled(working)
                 .help("PM asks 6-8 targeted questions to fill gaps before scaffolding")
                 Button("Create Project…") { Task { await scaffold() } }
                     .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.ustaPrimary)
                     .disabled(working)
             }
             .padding(14)
@@ -238,7 +238,7 @@ struct NewProjectWizard: View {
 
     private func sectionLabel(_ s: String) -> some View {
         Text(s.uppercased())
-            .font(.system(size: 10, weight: .semibold))
+            .font(UstaTheme.label(10))
             .foregroundStyle(UstaTheme.dim2)
             .tracking(1)
     }
@@ -254,8 +254,8 @@ struct NewProjectWizard: View {
                 }
                 .padding(.horizontal, 8).padding(.vertical, 3)
                 .background(UstaTheme.cell)
-                .overlay(RoundedRectangle(cornerRadius: 4).stroke(UstaTheme.border))
-                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall).stroke(UstaTheme.border))
+                .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall))
             }
         }
     }
@@ -268,7 +268,7 @@ struct NewProjectWizard: View {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack(spacing: 8) {
                         Image(systemName: "questionmark.bubble.fill").foregroundStyle(.tint)
-                        Text("Refine the plan").font(.title3.bold())
+                        Text("Refine the plan").font(UstaTheme.display(15))
                     }
                     Text("PM has a few targeted questions before we scaffold. Tap an option or type your own. Skip questions you don't care about.")
                         .font(.callout).foregroundStyle(UstaTheme.dim)
@@ -285,7 +285,7 @@ struct NewProjectWizard: View {
                         }
                     }
                     if let e = errorMsg {
-                        Text(e).font(.caption).foregroundStyle(.red)
+                        Text(e).font(.caption).foregroundStyle(UstaTheme.danger)
                     }
                 }
                 .padding(18)
@@ -300,7 +300,7 @@ struct NewProjectWizard: View {
                 } label: {
                     Label("Apply Answers & Re-propose", systemImage: "sparkles")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.ustaPrimary)
                 .disabled(working || grillQuestions.isEmpty || grillAnswers.values.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty })
             }
             .padding(14)
@@ -325,9 +325,9 @@ struct NewProjectWizard: View {
                         } label: {
                             Text(opt).font(.caption)
                                 .padding(.horizontal, 10).padding(.vertical, 4)
-                                .background(selected ? Color.accentColor.opacity(0.25) : UstaTheme.cell)
-                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(selected ? Color.accentColor : UstaTheme.border))
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .background(selected ? UstaTheme.signal.opacity(0.25) : UstaTheme.cell)
+                                .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusLarge).stroke(selected ? UstaTheme.signal : UstaTheme.border))
+                                .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusLarge))
                                 .foregroundStyle(.primary)
                         }
                         .buttonStyle(.plain)
@@ -344,14 +344,14 @@ struct NewProjectWizard: View {
                     .font(.system(size: 12))
                     .padding(8)
                     .background(UstaTheme.cell)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(UstaTheme.border))
+                    .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall).stroke(UstaTheme.border))
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(UstaTheme.cell.opacity(0.5))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(UstaTheme.border))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium).stroke(UstaTheme.border))
+        .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium))
     }
 
     // MARK: scaffolding / done
@@ -360,7 +360,7 @@ struct NewProjectWizard: View {
         VStack(spacing: 16) {
             ProgressView()
             Text("Creating project + writing roles…").foregroundStyle(UstaTheme.dim)
-            if let e = errorMsg { Text(e).font(.caption).foregroundStyle(.red) }
+            if let e = errorMsg { Text(e).font(.caption).foregroundStyle(UstaTheme.danger) }
             Spacer()
         }
         .padding(40)
@@ -369,15 +369,15 @@ struct NewProjectWizard: View {
 
     private var doneStep: some View {
         VStack(spacing: 14) {
-            Image(systemName: "checkmark.circle.fill").font(.system(size: 48)).foregroundStyle(.green)
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 48)).foregroundStyle(UstaTheme.ok)
             if let ws = openedWS {
-                Text("Created \(ws.name)").font(.title3.bold())
+                Text("Created \(ws.name)").font(UstaTheme.display(15))
                 Text(ws.path).font(.caption).foregroundStyle(UstaTheme.dim).textSelection(.enabled)
             }
             Button("Open Workspace") {
                 if let ws = openedWS { onOpened(ws); dismiss() }
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.ustaPrimary)
             .keyboardShortcut(.defaultAction)
             Spacer()
         }
@@ -484,14 +484,14 @@ struct ProposedRoleCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text(role.emoji.isEmpty ? UstaTheme.roleEmoji(for: role.name, fallback: "•") : role.emoji)
+                RoleGlyph(name: role.name, size: 22)
                 Text(role.name).font(.body.bold())
                 Spacer()
                 providerMenu
                 modelMenu
                 if let onDelete {
                     Button(action: onDelete) { Image(systemName: "trash") }
-                        .buttonStyle(.borderless).foregroundStyle(.red)
+                        .buttonStyle(.borderless).foregroundStyle(UstaTheme.danger)
                 }
             }
             Text(role.why).font(.caption).foregroundStyle(UstaTheme.dim)
@@ -508,10 +508,10 @@ struct ProposedRoleCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(UstaTheme.cell)
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: UstaTheme.radiusMedium)
                 .stroke(UstaTheme.roleColor(for: role.name).opacity(0.5))
         )
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium))
     }
 
     private var providerMenu: some View {

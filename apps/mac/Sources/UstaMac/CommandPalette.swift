@@ -161,7 +161,7 @@ struct CommandPalette: View {
     private func sectionHeader(_ s: String) -> some View {
         HStack {
             Text(s.uppercased())
-                .font(.system(size: 9, weight: .semibold))
+                .font(UstaTheme.label(9))
                 .tracking(1)
                 .foregroundStyle(UstaTheme.dim2)
             Spacer()
@@ -170,11 +170,11 @@ struct CommandPalette: View {
     }
 
     private func paletteRow(icon: String, title: String, subtitle: String?,
-                            index: Int, tint: Color = UstaTheme.accentTeal) -> some View {
+                            index: Int, tint: Color = UstaTheme.signal) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon).font(.system(size: 13)).foregroundStyle(tint).frame(width: 18)
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
+                Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(UstaTheme.ink)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle).font(.system(size: 10)).foregroundStyle(UstaTheme.dim)
                         .lineLimit(1)
@@ -191,11 +191,11 @@ struct CommandPalette: View {
     private func codeRow(_ h: Usta_V1_SearchHit, index: Int) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "doc.text").font(.system(size: 13))
-                .foregroundStyle(UstaTheme.accentPurple).frame(width: 18)
+                .foregroundStyle(UstaTheme.signal).frame(width: 18)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(shortPath(h.path))
-                        .font(.system(size: 12, weight: .medium)).foregroundStyle(.white)
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(UstaTheme.ink)
                     Text("\(h.startLine)–\(h.endLine)")
                         .font(.system(size: 9, design: .monospaced)).foregroundStyle(UstaTheme.dim2)
                 }
@@ -207,7 +207,7 @@ struct CommandPalette: View {
             Spacer()
         }
         .padding(.horizontal, 16).padding(.vertical, 7)
-        .background(index == selected ? UstaTheme.accentPurple.opacity(0.16) : .clear)
+        .background(index == selected ? UstaTheme.signal.opacity(0.16) : .clear)
         .contentShape(Rectangle())
         .onTapGesture { activate(index) }
     }
@@ -230,7 +230,7 @@ struct CommandPalette: View {
         HStack(spacing: 4) {
             Text(k).font(.system(size: 9, weight: .semibold, design: .monospaced))
                 .padding(.horizontal, 5).padding(.vertical, 2)
-                .background(UstaTheme.cell).clipShape(RoundedRectangle(cornerRadius: 4))
+                .background(UstaTheme.cell).clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall))
             Text(label).font(.system(size: 10)).foregroundStyle(UstaTheme.dim2)
         }
     }

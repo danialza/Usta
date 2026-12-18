@@ -19,8 +19,8 @@ struct ReplayView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Image(systemName: "memories").foregroundStyle(UstaTheme.accentPurple)
-                Text("Session replay").font(.title3.weight(.semibold))
+                Image(systemName: "memories").foregroundStyle(UstaTheme.signal)
+                Text("Session replay").font(UstaTheme.display(15))
                 Spacer()
                 Button("Export HTML…") { exportHTML() }
                     .disabled(events.isEmpty)
@@ -98,10 +98,10 @@ struct ReplayView: View {
                     Text("@\(e.fromRole)").font(.system(size: 11, weight: .semibold))
                     Text(e.topic).font(.system(size: 10))
                         .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(UstaTheme.cell).clipShape(Capsule())
+                        .background(UstaTheme.cell).clipShape(UstaTheme.chip)
                         .foregroundStyle(UstaTheme.dim)
                 }
-                Text(e.summary).font(.system(size: 11)).foregroundStyle(.white.opacity(0.85))
+                Text(e.summary).font(.system(size: 11)).foregroundStyle(UstaTheme.ink.opacity(0.85))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

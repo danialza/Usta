@@ -22,9 +22,9 @@ struct ToastStack: View {
     private func toastView(_ t: WorkspaceBus.ToastItem) -> some View {
         let color: Color = {
             switch t.kind {
-            case .regen: return .orange
-            case .ready: return .blue
-            case .info:  return .gray
+            case .regen: return UstaTheme.warn
+            case .ready: return UstaTheme.info
+            case .info:  return UstaTheme.dim2
             }
         }()
         let icon: String = {
@@ -45,9 +45,9 @@ struct ToastStack: View {
             .frame(maxWidth: 280, alignment: .leading)
         }
         .padding(10)
-        .background(.thickMaterial)
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(color.opacity(0.55)))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .background(UstaTheme.raised)
+        .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium).stroke(color.opacity(0.55)))
+        .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium))
         .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
     }
 }

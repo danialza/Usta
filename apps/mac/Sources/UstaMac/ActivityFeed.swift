@@ -34,7 +34,7 @@ struct ActivityFeed: View {
     private var header: some View {
         HStack(spacing: 8) {
             Image(systemName: "dot.radiowaves.left.and.right").foregroundStyle(.tint)
-            Text("Team Activity").font(.headline)
+            Text("Team Activity").font(UstaTheme.display(13))
             Spacer()
             Text("\(bus.events.count)").font(.caption2).foregroundStyle(UstaTheme.dim)
         }
@@ -83,10 +83,10 @@ struct ActivityFeed: View {
         return "hand.point.right.fill"
     }
     private func headerColor(ready: [String], working: String?, allDone: Bool) -> Color {
-        if working != nil { return .orange }
-        if !ready.isEmpty { return Color.accentColor }
-        if allDone { return .green }
-        return .yellow
+        if working != nil { return UstaTheme.warn }
+        if !ready.isEmpty { return UstaTheme.signal }
+        if allDone { return UstaTheme.ok }
+        return UstaTheme.caution
     }
     private func headerTitle(ready: [String], working: String?, allDone: Bool) -> String {
         if working != nil { return "Working" }
@@ -103,8 +103,8 @@ struct ActivityFeed: View {
                 Text("@\(bn.name)").font(.system(size: 12, weight: .semibold))
                 Text("blocks \(bn.dependents)").font(.system(size: 9))
                     .padding(.horizontal, 4).padding(.vertical, 1)
-                    .background(Color.yellow.opacity(0.25))
-                    .clipShape(Capsule())
+                    .background(UstaTheme.caution.opacity(0.25))
+                    .clipShape(UstaTheme.chip)
                 Spacer()
                 Button {
                     bus.notes.post(name: .ustaAutoRegenerate, object: bn.name)
@@ -114,9 +114,9 @@ struct ActivityFeed: View {
                         Text("Gen").font(.system(size: 10, weight: .medium))
                     }
                     .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Color.accentColor)
-                    .foregroundStyle(.white)
-                    .clipShape(Capsule())
+                    .background(UstaTheme.signal)
+                    .foregroundStyle(UstaTheme.onSignal)
+                    .clipShape(UstaTheme.chip)
                 }
                 .buttonStyle(.plain)
                 .help("Generate a fresh prompt for @\(bn.name)")
@@ -144,9 +144,9 @@ struct ActivityFeed: View {
                         Text("Open").font(.system(size: 10, weight: .medium))
                     }
                     .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(conflicts.isEmpty ? Color.accentColor : Color.orange)
-                    .foregroundStyle(.white)
-                    .clipShape(Capsule())
+                    .background(conflicts.isEmpty ? UstaTheme.signal : UstaTheme.warn)
+                    .foregroundStyle(UstaTheme.onSignal)
+                    .clipShape(UstaTheme.chip)
                 }
                 .buttonStyle(.plain)
                 .help(conflicts.isEmpty ? "Open @\(name) full-screen — review its prompt, then Send" : "May conflict with \(conflicts.map { "@\($0)" }.joined(separator: ", "))")
@@ -154,9 +154,9 @@ struct ActivityFeed: View {
             if !conflicts.isEmpty {
                 HStack(spacing: 3) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 8)).foregroundStyle(.orange)
+                        .font(.system(size: 8)).foregroundStyle(UstaTheme.warn)
                     Text("may conflict with \(conflicts.map { "@\($0)" }.joined(separator: ", "))")
-                        .font(.system(size: 9)).foregroundStyle(.orange)
+                        .font(.system(size: 9)).foregroundStyle(UstaTheme.warn)
                 }
             }
         }
@@ -184,7 +184,7 @@ struct ActivityFeed: View {
                 Text(e.topic).font(.system(size: 10))
                     .padding(.horizontal, 5).padding(.vertical, 1)
                     .background(UstaTheme.cell)
-                    .clipShape(Capsule())
+                    .clipShape(UstaTheme.chip)
                     .foregroundStyle(UstaTheme.dim)
                 Spacer()
                 if e.summary.hasPrefix("[inferred]") {
@@ -195,16 +195,16 @@ struct ActivityFeed: View {
                         .padding(.horizontal, 4).padding(.vertical, 1)
                         .background(UstaTheme.dim2.opacity(0.4))
                         .foregroundStyle(UstaTheme.dim)
-                        .clipShape(Capsule())
+                        .clipShape(UstaTheme.chip)
                         .help("Auto-detected from terminal output — the agent didn't explicitly publish. Verify before trusting downstream.")
                 }
                 if isFresh {
                     Text("NEW")
                         .font(.system(size: 8, weight: .bold))
                         .padding(.horizontal, 4).padding(.vertical, 1)
-                        .background(Color.orange)
-                        .foregroundStyle(.white)
-                        .clipShape(Capsule())
+                        .background(UstaTheme.signal)
+                        .foregroundStyle(UstaTheme.onSignal)
+                        .clipShape(UstaTheme.chip)
                 }
             }
             Text(e.summary.hasPrefix("[inferred]")
@@ -219,10 +219,10 @@ struct ActivityFeed: View {
                         HStack(spacing: 4) {
                             Image(systemName: "doc.text")
                                 .font(.system(size: 8))
-                                .foregroundStyle(.green)
+                                .foregroundStyle(UstaTheme.ok)
                             Text(f)
                                 .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.green)
+                                .foregroundStyle(UstaTheme.ok)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
@@ -237,23 +237,23 @@ struct ActivityFeed: View {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.turn.down.right")
                         .font(.system(size: 9))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(UstaTheme.warn)
                     Text("auto-dispatched → ")
                         .font(.system(size: 10))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(UstaTheme.warn)
                     Text(subs.map { "@\($0)" }.joined(separator: ", "))
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(UstaTheme.warn)
                 }
             }
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(isFresh ? Color.orange.opacity(0.08) : UstaTheme.cell)
+        .background(isFresh ? UstaTheme.warn.opacity(0.08) : UstaTheme.cell)
         .overlay(
-            RoundedRectangle(cornerRadius: 6)
-                .stroke(isFresh ? Color.orange.opacity(0.6) : UstaTheme.border)
+            RoundedRectangle(cornerRadius: UstaTheme.radiusSmall)
+                .stroke(isFresh ? UstaTheme.warn.opacity(0.6) : UstaTheme.border)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall))
     }
 }

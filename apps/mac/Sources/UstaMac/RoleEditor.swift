@@ -42,7 +42,7 @@ struct RoleEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(existing == nil ? "Add Role" : "Edit Role").font(.title2.bold())
+                Text(existing == nil ? "Add Role" : "Edit Role").font(UstaTheme.display(19))
                 Spacer()
                 Button("Cancel") { dismiss() }
             }
@@ -51,7 +51,6 @@ struct RoleEditor: View {
                     // The name is the role's identity: another one would
                     // make a second role beside this one.
                     pair("Name (kebab-case)", "qa", $name).disabled(existing != nil)
-                    pair("Emoji", "🧪", $emoji)
                     pair("Why this role", "writes + runs end-to-end tests", $why)
                     HStack {
                         labeled("Provider", picker(ModelCatalog.roleProviders, $provider))
@@ -75,7 +74,7 @@ struct RoleEditor: View {
                             .scrollContentBackground(.hidden)
                             .padding(6)
                             .background(UstaTheme.cell)
-                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(UstaTheme.border))
+                            .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall).stroke(UstaTheme.border))
                             .frame(minHeight: 120)
                             .font(.system(size: 12))
                     }
@@ -85,7 +84,7 @@ struct RoleEditor: View {
             HStack {
                 Spacer()
                 Button("Save") { save() }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.ustaPrimary)
                     .keyboardShortcut(.defaultAction)
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
             }

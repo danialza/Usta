@@ -52,7 +52,7 @@ struct ReadyTeamsSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Ready-made teams").font(.title2.bold())
+                Text("Ready-made teams").font(UstaTheme.display(19))
                 Spacer()
                 Button("Cancel") { dismiss() }
             }
@@ -77,17 +77,22 @@ struct ReadyTeamsSheet: View {
                 Text(team.title).font(.body.bold())
                 Text(team.about).font(.caption).foregroundStyle(UstaTheme.dim)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(team.roles.map { "\(UstaTheme.roleEmoji(for: $0, fallback: "•")) \($0)" }.joined(separator: "   "))
-                    .font(.caption2).foregroundStyle(UstaTheme.dim2)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    ForEach(team.roles, id: \.self) { r in
+                        HStack(spacing: 4) {
+                            RoleGlyph(name: r, size: 14)
+                            Text(r).font(UstaTheme.label(10)).foregroundStyle(UstaTheme.dim)
+                        }
+                    }
+                }
             }
             Spacer(minLength: 0)
             Button(pickTitle) { dismiss(); onPick(team) }
-                .buttonStyle(.borderedProminent).controlSize(.small)
+                .buttonStyle(.ustaPrimary).controlSize(.small)
         }
         .padding(14)
         .background(UstaTheme.cell)
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(UstaTheme.border))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium).stroke(UstaTheme.border))
+        .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium))
     }
 }

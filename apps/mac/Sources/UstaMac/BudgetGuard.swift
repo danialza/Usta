@@ -38,9 +38,9 @@ final class BudgetGuard: ObservableObject {
 
     var color: Color {
         switch level {
-        case 2:  return UstaTheme.accentPink
-        case 1:  return UstaTheme.accentAmber
-        default: return UstaTheme.accentTeal
+        case 2:  return UstaTheme.danger
+        case 1:  return UstaTheme.warn
+        default: return UstaTheme.ok
         }
     }
 
@@ -100,8 +100,8 @@ struct BudgetChip: View {
             .foregroundStyle(guardModel.color)
             .padding(.horizontal, 8).padding(.vertical, 4)
             .background(guardModel.color.opacity(0.12))
-            .clipShape(Capsule())
-            .overlay(Capsule().stroke(guardModel.color.opacity(0.35)))
+            .clipShape(UstaTheme.chip)
+            .overlay(UstaTheme.chip.stroke(guardModel.color.opacity(0.35)))
         }
         .buttonStyle(.plain)
         .help(guardModel.enabled
@@ -125,7 +125,7 @@ struct BudgetChip: View {
                     .onSubmit { apply() }
                 ForEach([5.0, 10.0, 25.0], id: \.self) { v in
                     Button("$\(Int(v))") { draft = String(format: "%.0f", v) }
-                        .buttonStyle(.bordered).controlSize(.small)
+                        .buttonStyle(.ustaSecondary).controlSize(.small)
                 }
             }
             HStack {
@@ -134,7 +134,7 @@ struct BudgetChip: View {
                     .foregroundStyle(UstaTheme.dim)
                 Spacer()
                 Button("Save") { apply() }
-                    .buttonStyle(.borderedProminent).controlSize(.small)
+                    .buttonStyle(.ustaPrimary).controlSize(.small)
             }
         }
         .padding(16)
@@ -156,18 +156,18 @@ struct BudgetBanner: View {
         if guardModel.level == 2 {
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.octagon.fill")
-                    .foregroundStyle(UstaTheme.accentPink)
+                    .foregroundStyle(UstaTheme.danger)
                 Text(String(format: "Budget reached — $%.2f of $%.0f. New kickoffs are paused.",
                             guardModel.spent, guardModel.cap))
-                    .font(.system(size: 12, weight: .medium)).foregroundStyle(.white)
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(UstaTheme.ink)
                 Spacer()
                 Button("Raise cap") { onRaise() }
-                    .buttonStyle(.borderedProminent).controlSize(.small)
+                    .buttonStyle(.ustaPrimary).controlSize(.small)
             }
             .padding(.horizontal, 14).padding(.vertical, 8)
-            .background(UstaTheme.accentPink.opacity(0.14))
+            .background(UstaTheme.danger.opacity(0.14))
             .overlay(Rectangle().frame(height: 1)
-                .foregroundStyle(UstaTheme.accentPink.opacity(0.4)), alignment: .bottom)
+                .foregroundStyle(UstaTheme.danger.opacity(0.4)), alignment: .bottom)
         }
     }
 }

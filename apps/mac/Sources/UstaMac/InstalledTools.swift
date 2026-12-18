@@ -107,7 +107,7 @@ struct InstalledToolsBox: View {
         HStack(alignment: .top, spacing: 8) {
             let ready = t.path != nil && t.signedIn != false
             Image(systemName: t.path == nil ? "circle.dashed" : ready ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                .foregroundStyle(t.path == nil ? Color.secondary : ready ? .green : .orange)
+                .foregroundStyle(t.path == nil ? Color.secondary : ready ? UstaTheme.ok : UstaTheme.warn)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(t.name).font(.callout.weight(.medium))
@@ -116,7 +116,7 @@ struct InstalledToolsBox: View {
                 Text(t.what).font(.caption2).foregroundStyle(.secondary)
                 if t.path != nil, t.signedIn == false {
                     Text("Not signed in: run `\(t.command)\(t.command == "codex" ? " login" : "")` in Terminal.")
-                        .font(.caption2).foregroundStyle(.orange)
+                        .font(.caption2).foregroundStyle(UstaTheme.warn)
                 }
             }
             .help(t.path ?? "Not found on your PATH")

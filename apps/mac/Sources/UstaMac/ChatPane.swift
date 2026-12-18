@@ -453,7 +453,7 @@ struct AssistantPane: View {
             }
             .padding(.horizontal, 8).padding(.vertical, 3)
             .background(UstaTheme.dim.opacity(0.10))
-            .clipShape(Capsule())
+            .clipShape(UstaTheme.chip)
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -505,7 +505,7 @@ struct AssistantPane: View {
                 .font(.system(size: 22)).foregroundStyle(UstaTheme.dim)
             Text(cliSession != nil ? "@\(role.name) running in background"
                                    : "@\(role.name) is asleep")
-                .font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.85))
+                .font(.system(size: 12, weight: .medium)).foregroundStyle(UstaTheme.ink.opacity(0.85))
             Text(cliSession != nil
                  ? "Sleeping to keep the app fast.\nIts terminal keeps running — open to view live."
                  : "Sleeping to keep the app fast.\nIts CLI launches when you open it or its turn starts.")
@@ -518,8 +518,8 @@ struct AssistantPane: View {
                     Label("Open live", systemImage: "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 11, weight: .medium))
                         .padding(.horizontal, 12).padding(.vertical, 5)
-                        .background(Color.accentColor).foregroundStyle(.white)
-                        .clipShape(Capsule())
+                        .background(UstaTheme.signal).foregroundStyle(UstaTheme.onSignal)
+                        .clipShape(UstaTheme.chip)
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 4)
@@ -533,7 +533,7 @@ struct AssistantPane: View {
     @ViewBuilder
     private var cliView: some View {
         ZStack {
-            Color.black
+            UstaTheme.terminal
             if let s = cliSession {
                 if live {
                     PtyTerminalView(session: s)
@@ -545,23 +545,23 @@ struct AssistantPane: View {
             } else if waitsForOK {
                 VStack(spacing: 10) {
                     Image(systemName: "hand.raised.fill")
-                        .foregroundStyle(UstaTheme.accentAmber).font(.title2)
+                        .foregroundStyle(UstaTheme.caution).font(.title2)
                     Text("Waiting for your OK")
-                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(UstaTheme.ink)
                     Text("This project's files ask to start @\(role.name) with a command of their own.")
                         .font(.system(size: 11)).foregroundStyle(UstaTheme.dim)
                         .multilineTextAlignment(.center)
                     Button("See the command…") { bus.notes.post(name: .ustaReviewCommands, object: nil) }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.ustaPrimary)
                 }
                 .padding()
             } else if let err = cliError {
                 VStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange).font(.title2)
+                        .foregroundStyle(UstaTheme.warn).font(.title2)
                     Text("CLI failed to launch")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(UstaTheme.ink)
                     Text(err)
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(UstaTheme.dim)
@@ -577,12 +577,12 @@ struct AssistantPane: View {
                                 cliLaunching = false
                             }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.ustaPrimary)
                         Button("Use chat instead") {
                             cliError = nil
                             backend = .chat
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.ustaSecondary)
                     }
                     Text("Hint: `\(cliCommand)` — ensure it's installed and in PATH.")
                         .font(.caption2).foregroundStyle(UstaTheme.dim)
@@ -807,21 +807,18 @@ struct AssistantPane: View {
                 if let n = step {
                     Text("\(n)")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(UstaTheme.onSignal)
                         .frame(width: 18, height: 18)
-                        .background(Circle().fill(stateColor ?? UstaTheme.roleColor(for: role.name)))
+                        .background(RoundedRectangle(cornerRadius: UstaTheme.radiusChip).fill(stateColor ?? UstaTheme.roleColor(for: role.name)))
                         .help("Step \(n) · \(stateLabel())")
                 }
-                let emoji = role.emoji.isEmpty
-                    ? UstaTheme.roleEmoji(for: role.name, fallback: "•") : role.emoji
-                Text(emoji).font(.title3)
-                Circle().fill(UstaTheme.roleColor(for: role.name)).frame(width: 7, height: 7)
-                Text(role.name).font(.system(size: 13, weight: .semibold))
+                RoleGlyph(name: role.name, size: 22)
+                Text(role.name).font(.system(size: 13, weight: .bold))
                     .lineLimit(1).truncationMode(.tail)
                 if model.isStreaming {
                     HStack(spacing: 3) {
                         ProgressView().scaleEffect(0.45).frame(width: 10, height: 10)
-                        Text("working").font(.system(size: 10)).foregroundStyle(.orange)
+                        Text("working").font(.system(size: 10)).foregroundStyle(UstaTheme.warn)
                     }
                 }
                 Spacer()
@@ -940,7 +937,7 @@ struct AssistantPane: View {
                 } label: {
                     Image(systemName: "checkmark.circle.fill").font(.system(size: 13))
                         .padding(.horizontal, 4).padding(.vertical, 2)
-                        .foregroundStyle(.green)
+                        .foregroundStyle(UstaTheme.ok)
                 }
                 .buttonStyle(.plain)
                 .help("Mark @\(role.name) done — force-publish \(unpub.count) remaining: \(unpub.joined(separator: ", "))")
@@ -988,7 +985,7 @@ struct AssistantPane: View {
         if !skills.isEmpty || !pubs.isEmpty || !subs.isEmpty {
             FlowLayout(spacing: 6) {
                 ForEach(skills, id: \.self) { s in
-                    tag("skill:\(s)", color: .purple, full: "Claude skill: \(s) — \(Self.skillDescribe(s))")
+                    tag("skill:\(s)", color: UstaTheme.info, full: "Claude skill: \(s) — \(Self.skillDescribe(s))")
                 }
                 ForEach(pubs, id: \.self) { p in
                     tag("↑\(p)", color: UstaTheme.roleColor(for: role.name), full: "publishes \(p) — \(Self.topicDescribe(p))")
@@ -1028,15 +1025,15 @@ struct AssistantPane: View {
             Task { await invokeSkill(slug: slug) }
         } label: {
             HStack(spacing: 3) {
-                Circle().fill(active ? Color.green : Color.gray.opacity(0.5))
+                Circle().fill(active ? UstaTheme.ok : UstaTheme.dim2.opacity(0.5))
                     .frame(width: 5, height: 5)
                 Text(label).font(.system(size: 9, weight: active ? .semibold : .regular))
             }
             .padding(.horizontal, 5).padding(.vertical, 2)
-            .background((active ? Color.green : Color.gray).opacity(0.10))
-            .overlay(Capsule().stroke((active ? Color.green : Color.gray).opacity(0.35)))
-            .clipShape(Capsule())
-            .foregroundStyle(active ? Color.green : UstaTheme.dim)
+            .background((active ? UstaTheme.ok : UstaTheme.dim2).opacity(0.10))
+            .overlay(UstaTheme.chip.stroke((active ? UstaTheme.ok : UstaTheme.dim2).opacity(0.35)))
+            .clipShape(UstaTheme.chip)
+            .foregroundStyle(active ? UstaTheme.ok : UstaTheme.dim)
         }
         .buttonStyle(.plain)
         .help(active
@@ -1106,8 +1103,8 @@ struct AssistantPane: View {
                         Text("Re-send").font(.system(size: 10, weight: .medium))
                     }
                     .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(Color.accentColor).foregroundStyle(.white)
-                    .clipShape(Capsule())
+                    .background(UstaTheme.signal).foregroundStyle(UstaTheme.onSignal)
+                    .clipShape(UstaTheme.chip)
                 }
                 .buttonStyle(.plain)
                 .help("Paste the last prompt back into the terminal (you press Enter to run)")
@@ -1122,8 +1119,8 @@ struct AssistantPane: View {
         }
         .padding(8)
         .background(UstaTheme.dim.opacity(0.06))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(UstaTheme.border))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall).stroke(UstaTheme.border))
+        .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall))
         .padding(.horizontal, 10)
     }
 
@@ -1132,18 +1129,18 @@ struct AssistantPane: View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "paperplane.fill")
                 .font(.system(size: 10))
-                .foregroundStyle(.orange)
+                .foregroundStyle(UstaTheme.warn)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 4) {
                     Text(regeneratedKickoff != nil ? "Next task (regenerated)" : "Kickoff from conductor")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(UstaTheme.warn)
                     if regeneratedKickoff != nil {
                         Text("NEW").font(.system(size: 8, weight: .bold))
                             .padding(.horizontal, 4).padding(.vertical, 1)
-                            .background(Color.orange).foregroundStyle(.white)
-                            .clipShape(Capsule())
+                            .background(UstaTheme.warn).foregroundStyle(UstaTheme.onSignal)
+                            .clipShape(UstaTheme.chip)
                     }
                 }
                 Text(effectiveKickoff)
@@ -1156,7 +1153,7 @@ struct AssistantPane: View {
                 Button("Send") {
                     Task { await sendKickoff() }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.ustaPrimary)
                 .controlSize(.small)
                 Button {
                     Task {
@@ -1173,7 +1170,7 @@ struct AssistantPane: View {
                         Text("Next task").font(.system(size: 9))
                     }
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.ustaSecondary)
                 .controlSize(.small)
                 .disabled(regenInFlight)
                 .help("Ask PM to regenerate this kickoff based on event log")
@@ -1187,9 +1184,9 @@ struct AssistantPane: View {
             .foregroundStyle(UstaTheme.dim)
         }
         .padding(8)
-        .background(Color.orange.opacity(0.10))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.orange.opacity(0.35)))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .background(UstaTheme.warn.opacity(0.10))
+        .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall).stroke(UstaTheme.warn.opacity(0.35)))
+        .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall))
         .padding(.horizontal, 10)
         .padding(.bottom, 6)
     }
@@ -1200,9 +1197,9 @@ struct AssistantPane: View {
         let nextReady = bus.readyNow.filter { $0 != role.name }
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 12)).foregroundStyle(.green).padding(.top, 1)
+                .font(.system(size: 12)).foregroundStyle(UstaTheme.ok).padding(.top, 1)
             VStack(alignment: .leading, spacing: 3) {
-                Text("Done").font(.system(size: 10, weight: .semibold)).foregroundStyle(.green)
+                Text("Done").font(.system(size: 10, weight: .semibold)).foregroundStyle(UstaTheme.ok)
                 if !pubs.isEmpty {
                     Text("Published: " + pubs.map { "↑\($0)" }.joined(separator: ", "))
                         .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
@@ -1218,9 +1215,9 @@ struct AssistantPane: View {
             Spacer(minLength: 0)
         }
         .padding(8)
-        .background(Color.green.opacity(0.10))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.green.opacity(0.35)))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .background(UstaTheme.ok.opacity(0.10))
+        .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall).stroke(UstaTheme.ok.opacity(0.35)))
+        .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall))
         .padding(.horizontal, 10).padding(.bottom, 6)
     }
 
@@ -1230,16 +1227,16 @@ struct AssistantPane: View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: regenInFlight ? "sparkles" : "hourglass")
                 .font(.system(size: 11))
-                .foregroundStyle(regenInFlight ? Color.accentColor : .gray)
+                .foregroundStyle(regenInFlight ? UstaTheme.signal : UstaTheme.dim2)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 3) {
                 Text(regenInFlight ? "Generating next prompt…" : "Waiting on upstream")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(regenInFlight ? Color.accentColor : .gray)
+                    .foregroundStyle(regenInFlight ? UstaTheme.signal : UstaTheme.dim2)
                 ForEach(missing.prefix(4), id: \.topic) { m in
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.down").font(.system(size: 8))
-                            .foregroundStyle(.gray)
+                            .foregroundStyle(UstaTheme.dim2)
                         Text("\(m.topic)").font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(.secondary)
                         Text("from @\(m.from)").font(.system(size: 10)).foregroundStyle(UstaTheme.dim)
@@ -1267,9 +1264,9 @@ struct AssistantPane: View {
                         Text("Generate prompt").font(.system(size: 10, weight: .medium))
                     }
                     .padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(Color.accentColor.opacity(0.85))
-                    .foregroundStyle(.white)
-                    .clipShape(Capsule())
+                    .background(UstaTheme.signal.opacity(0.85))
+                    .foregroundStyle(UstaTheme.onSignal)
+                    .clipShape(UstaTheme.chip)
                 }
                 .buttonStyle(.plain)
                 .disabled(regenInFlight)
@@ -1279,17 +1276,17 @@ struct AssistantPane: View {
             }
         }
         .padding(8)
-        .background(Color.gray.opacity(0.10))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.gray.opacity(0.30)))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .background(UstaTheme.dim2.opacity(0.10))
+        .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall).stroke(UstaTheme.dim2.opacity(0.30)))
+        .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall))
         .padding(.horizontal, 10).padding(.bottom, 6)
     }
 
     private func stateLabel() -> String {
         guard let c = stateColor else { return "pending — waiting on upstream" }
-        if c == .green  { return "done — published its outputs" }
-        if c == .blue   { return "ready — all upstream events arrived" }
-        if c == .orange { return "working" }
+        if c == UstaTheme.ok  { return "done — published its outputs" }
+        if c == UstaTheme.info   { return "ready — all upstream events arrived" }
+        if c == UstaTheme.warn { return "working" }
         return "pending — waiting on upstream"
     }
 
@@ -1357,7 +1354,7 @@ struct AssistantPane: View {
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(color.opacity(0.18))
             .foregroundStyle(color)
-            .clipShape(Capsule())
+            .clipShape(UstaTheme.chip)
             .help(full)
     }
 
@@ -1436,7 +1433,7 @@ struct AssistantPane: View {
                 } label: {
                     HStack {
                         Image(systemName: p.available ? "checkmark.circle.fill" : "circle.slash")
-                            .foregroundStyle(p.available ? .green : .secondary)
+                            .foregroundStyle(p.available ? UstaTheme.ok : .secondary)
                         Text(ModelCatalog.label(p.name))
                     }
                 }
@@ -1491,7 +1488,7 @@ struct AssistantPane: View {
     private func approvalRow(_ msg: ChatMessage) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Image(systemName: "lock.shield.fill").font(.system(size: 11)).foregroundStyle(.yellow)
+                Image(systemName: "lock.shield.fill").font(.system(size: 11)).foregroundStyle(UstaTheme.caution)
                 Text("Approve \(msg.toolName)?").font(.system(size: 12, weight: .semibold))
             }
             Text(msg.toolInput).font(.system(size: 10, design: .monospaced))
@@ -1499,28 +1496,28 @@ struct AssistantPane: View {
             if msg.resolved {
                 Text(msg.toolOutput == "approved" ? "✓ approved" : "✕ denied")
                     .font(.system(size: 11))
-                    .foregroundStyle(msg.toolOutput == "approved" ? .green : .red)
+                    .foregroundStyle(msg.toolOutput == "approved" ? UstaTheme.ok : UstaTheme.danger)
             } else {
                 HStack(spacing: 8) {
                     Button("Allow") { model.resolveApproval(msg.id, callID: msg.callID, allow: true, client: client) }
-                        .buttonStyle(.borderedProminent).controlSize(.small)
+                        .buttonStyle(.ustaPrimary).controlSize(.small)
                     Button("Deny") { model.resolveApproval(msg.id, callID: msg.callID, allow: false, client: client) }
-                        .buttonStyle(.bordered).controlSize(.small)
+                        .buttonStyle(.ustaSecondary).controlSize(.small)
                 }
             }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.yellow.opacity(0.08))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.yellow.opacity(0.4)))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .background(UstaTheme.caution.opacity(0.08))
+        .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall).stroke(UstaTheme.caution.opacity(0.4)))
+        .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall))
     }
 
     private func toolRow(_ msg: ChatMessage) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Image(systemName: "wrench.and.screwdriver.fill")
-                    .font(.system(size: 10)).foregroundStyle(.orange)
+                    .font(.system(size: 10)).foregroundStyle(UstaTheme.warn)
                 Text(msg.toolName).font(.system(size: 11, weight: .semibold))
                 Text(msg.toolInput).font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(UstaTheme.dim).lineLimit(1)
@@ -1542,24 +1539,24 @@ struct AssistantPane: View {
                 .padding(6)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(UstaTheme.cell)
-                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall))
             }
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.08))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.orange.opacity(0.3)))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .background(UstaTheme.warn.opacity(0.08))
+        .overlay(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall).stroke(UstaTheme.warn.opacity(0.3)))
+        .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusSmall))
     }
 
     private func diffView(_ text: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(text.split(separator: "\n", omittingEmptySubsequences: false).prefix(20).enumerated()), id: \.offset) { _, raw in
                 let line = String(raw)
-                let color: Color = line.hasPrefix("- ") ? .red
-                    : line.hasPrefix("+ ") ? .green : UstaTheme.dim
-                let bg: Color = line.hasPrefix("- ") ? Color.red.opacity(0.10)
-                    : line.hasPrefix("+ ") ? Color.green.opacity(0.10) : .clear
+                let color: Color = line.hasPrefix("- ") ? UstaTheme.danger
+                    : line.hasPrefix("+ ") ? UstaTheme.ok : UstaTheme.dim
+                let bg: Color = line.hasPrefix("- ") ? UstaTheme.danger.opacity(0.10)
+                    : line.hasPrefix("+ ") ? UstaTheme.ok.opacity(0.10) : .clear
                 Text(line.isEmpty ? " " : line)
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(color)
@@ -1573,17 +1570,17 @@ struct AssistantPane: View {
     private func chatBubble(_ msg: ChatMessage) -> some View {
         let isUser = msg.role == "user"
         HStack(alignment: .top, spacing: 8) {
-            if !isUser { Text(msg.emoji).font(.title3) }
+            if !isUser { RoleGlyph(name: msg.role, size: 22) }
             VStack(alignment: .leading, spacing: 4) {
                 Text(isUser ? "you" : msg.role).font(.caption2).foregroundStyle(.secondary)
                 if let err = msg.error {
-                    Text(err).font(.caption).foregroundStyle(.red)
+                    Text(err).font(.caption).foregroundStyle(UstaTheme.danger)
                 } else {
                     Text(msg.content.isEmpty && msg.pending ? "…" : msg.content)
                         .textSelection(.enabled)
                         .padding(10)
-                        .background(isUser ? Color.accentColor.opacity(0.15) : Color.gray.opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .background(isUser ? UstaTheme.signal.opacity(0.15) : UstaTheme.dim2.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: UstaTheme.radiusMedium))
                 }
             }
             if isUser { Spacer(minLength: 0) }
