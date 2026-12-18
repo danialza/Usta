@@ -10,7 +10,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 pub mod anthropic;
+pub mod claude_code;
 pub mod gemini;
+pub mod models;
 pub mod ollama;
 pub mod openai;
 pub mod registry;
@@ -136,3 +138,34 @@ pub trait Provider: Send + Sync {
 }
 
 pub type DynProvider = Arc<dyn Provider>;
+
+/// Text from a byte stream. A character may be split over two chunks; its
+/// first bytes wait here for the rest.
+#[derive(Default)]
+pub(crate) struct Utf8(Vec<u8>);
+
+impl Utf8 {
+    pub fn push(&mut self, chunk: &[u8]) -> String {
+        self.0.extend_from_slice(chunk);
+        let keep = match std::str::from_utf8(&self.0) {
+            Err(e) if e.error_len().is_none() => self.0.len() - e.valid_up_to(),
+            _ => 0,
+        };
+        let rest = self.0.split_off(self.0.len() - keep);
+        let out = String::from_utf8_lossy(&self.0).into_owned();
+        self.0 = rest;
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn split_characters_arrive_whole() {
+        let mut t = super::Utf8::default();
+        let bytes = "سلام é".as_bytes();
+        let got: String = bytes.iter().map(|b| t.push(&[*b])).collect();
+        assert_eq!(got, "سلام é");
+        assert_eq!(t.push(&[0xff, b'a']), "\u{fffd}a");
+    }
+}

@@ -1,8 +1,10 @@
 mod attachments;
+mod completion;
 mod costs;
 mod merge;
 mod toolexec;
 mod trust;
+mod worktree;
 
 use anyhow::Context;
 use usta_core::{
@@ -95,6 +97,10 @@ impl UstaSvc {
         Ok(self.roles.with_workspace(std::path::Path::new(&ws.path)))
     }
 
+    fn bus(&self) -> Bus {
+        Bus { db: self.db.clone(), roles: self.roles.clone(), providers: self.providers.clone() }
+    }
+
     /// Close a project's terminals whose role matches, and end what runs there.
     async fn close_terminals_of(&self, ws_id: &str, which: impl Fn(&str) -> bool) {
         let rows = self.db.list_terminals(Some(ws_id)).unwrap_or_default();
@@ -104,6 +110,24 @@ impl UstaSvc {
             .collect();
         self.pty.close(&ids).await;
         for id in &ids { let _ = self.db.close_terminal(id, now_ms()); }
+    }
+
+    /// The Claude Code session a role's new terminal should run: its last one
+    /// in the same folder if that can still be resumed, else a new one.
+    async fn claude_session(&self, ws_id: &str, role: &str, cwd: &str, command: &str) -> Session {
+        let picks_itself = command.split_whitespace().any(|w| {
+            let flag = w.split('=').next().unwrap_or(w);
+            matches!(flag, "-c" | "--continue" | "-r" | "--resume" | "--session-id")
+        });
+        if picks_itself { return Session::None; }
+        for t in self.db.list_terminals(Some(ws_id)).unwrap_or_default() {
+            if t.role != role || t.cwd != cwd || t.session_id.is_empty() { continue; }
+            let running = self.pty.get(&t.id).await.is_some_and(|p| !p.is_closed());
+            let saved = costs::claude_session_file(cwd, &t.session_id).is_some_and(|p| p.exists());
+            if saved && !running { return Session::Resume(t.session_id); }
+            break;
+        }
+        Session::New(uuid::Uuid::new_v4().to_string())
     }
 
     async fn embedder(&self) -> Result<Arc<Embedder>, Status> {
@@ -154,468 +178,171 @@ fn parse_mentions(msg: &str) -> Vec<String> {
     out
 }
 
-/// Extract `[[handoff: topic | summary]]` markers from assistant text.
-fn parse_handoffs(text: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("[[handoff:") {
-        let after = &rest[start + "[[handoff:".len()..];
-        let Some(end) = after.find("]]") else { break };
-        let inner = &after[..end];
-        if let Some((topic, summary)) = inner.split_once('|') {
-            let topic = topic.trim().to_string();
-            let summary = summary.trim().to_string();
-            if !topic.is_empty() && !summary.is_empty() {
-                out.push((topic, summary));
-            }
-        }
-        rest = &after[end + 2..];
-    }
-    out
-}
-
-/// Background watcher: every 10s look for role-tagged terminals that have
-/// been idle (no pty output for IDLE_SECS) AND whose last pty bytes contain
-/// completion keywords (Done/Finished/Published/✓ etc) AND whose role has
-/// unpublished handoff topics. Auto-publishes those topics with an
-/// "auto-detected completion" summary so downstream roles unblock without
-/// the user clicking "Mark done".
-fn spawn_idle_watcher(
+/// What publishing an event needs.
+#[derive(Clone)]
+struct Bus {
     db: Arc<Db>,
     roles: Arc<RoleLibrary>,
-    _providers: Arc<ProviderRegistry>,
-) {
-    const POLL_SECS: u64 = 10;
-    const IDLE_SECS: i64 = 60;          // bumped: 30s too eager
-    const TAIL_BYTES: usize = 8192;     // bigger window for marker context
-    // Strict markers: claude's bullet prefix (⏺ or `>`) followed by a strong
-    // completion phrase OR explicit "Files Created/Modified" header. These
-    // are structured output, not casual chatter. Loose words like " done"
-    // alone caused false positives in welcome banners, narration, etc.
-    let strong_markers: &[&str] = &[
-        "⏺ done",
-        "⏺ all done",
-        "⏺ finished",
-        "⏺ complete",
-        "⏺ task complete",
-        "⏺ published",
-        "files created:",
-        "files modified:",
-        "event published:",
-        "✓ done",
-        "✅ done",
-    ];
-    // Mutual-exclusion pairs: passing/failing, cleared/finding — never
-    // publish both for the same role on auto-detect.
-    let exclusive_pairs: &[(&str, &str)] = &[
-        ("tests.passing", "tests.failing"),
-        ("security.cleared", "security.finding"),
-        ("deploy.ready", "deploy.rolled_back"),
-    ];
-    tokio::spawn(async move {
-        // De-dupe: don't republish same topic twice within a short window.
-        let mut last_fired: std::collections::HashMap<(String, String), i64> =
-            std::collections::HashMap::new();
-        loop {
-            tokio::time::sleep(std::time::Duration::from_secs(POLL_SECS)).await;
-            let now = now_ms();
-            // List all known terminals (db source of truth).
-            let dbq = db.clone();
-            let terms = match tokio::task::spawn_blocking(move || dbq.list_terminals(None)).await {
-                Ok(Ok(t)) => t, _ => continue,
+    providers: Arc<ProviderRegistry>,
+}
+
+impl Bus {
+    /// Put an event on the project's bus and set off what follows from it:
+    /// the role's work is saved and handed to the roles that build on it, and
+    /// a reported problem gets a plan.
+    async fn announce(&self, ws_id: &str, from: &str, topic: &str, summary: &str) -> anyhow::Result<PbEvent> {
+        let now = now_ms();
+        let bus = self.clone();
+        let (ws, role, about, text) = (ws_id.to_string(), from.to_string(), topic.to_string(), summary.to_string());
+        let (event, root, lib) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            let root = bus.db.list_workspaces()?.into_iter()
+                .find(|w| w.id == ws).map(|w| PathBuf::from(w.path));
+            let lib = match &root {
+                Some(root) => bus.roles.with_workspace(root),
+                None => (*bus.roles).clone(),
             };
-            for t in terms {
-                if t.closed_unix_ms.is_some() { continue; }
-                if t.role.is_empty() { continue; }
-                // Idle check
-                let dbq = db.clone();
-                let tid = t.id.clone();
-                let last = tokio::task::spawn_blocking(move || dbq.last_term_log_ms(&tid))
-                    .await.ok().and_then(|r| r.ok()).flatten();
-                let last_ms = match last { Some(v) => v, None => continue };
-                // Read tail of pty log + check for completion keywords
-                let dbq = db.clone();
-                let tid = t.id.clone();
-                let tail = tokio::task::spawn_blocking(move || dbq.read_term_log(&tid, TAIL_BYTES))
-                    .await.ok().and_then(|r| r.ok()).unwrap_or_default();
-                let tail_str = {
-                    let raw = String::from_utf8_lossy(&tail).to_lowercase();
-                    // Strip ANSI escape sequences (CSI / OSC / etc.) — they
-                    // pollute extracted topic tokens with color codes like
-                    // \x1b[38;5;153m so the pool filter fails to match yaml.
-                    let mut out = String::with_capacity(raw.len());
-                    let bytes = raw.as_bytes();
-                    let mut i = 0;
-                    while i < bytes.len() {
-                        if bytes[i] == 0x1b {
-                            i += 1;
-                            if i < bytes.len() && bytes[i] == b'[' {
-                                i += 1;
-                                while i < bytes.len() && !(bytes[i] as char).is_ascii_alphabetic() { i += 1; }
-                                if i < bytes.len() { i += 1; }
-                            } else if i < bytes.len() && bytes[i] == b']' {
-                                i += 1;
-                                while i < bytes.len() && bytes[i] != 0x07 && bytes[i] != 0x1b { i += 1; }
-                                if i < bytes.len() { i += 1; }
-                            } else if i < bytes.len() {
-                                i += 1;
-                            }
-                        } else {
-                            out.push(bytes[i] as char);
-                            i += 1;
-                        }
-                    }
-                    out
-                };
-                // DETERMINISTIC SIGNAL (primary): the agent emits a structured
-                // marker we defined — `[[handoff: <topic> | <summary>]]` — when
-                // it finishes. This is a token WE control, not model prose, so
-                // it's reliable regardless of phrasing/locale. Parse it first.
-                let marker_pairs: Vec<(String, String)> = parse_handoffs(&tail_str);
-                let marker_topics: Vec<String> =
-                    marker_pairs.iter().map(|(t, _)| t.clone()).collect();
-                // Fast path: claude explicitly logged "Event <topic> published"
-                // — accept after just 8s quiet (claude already announced done).
-                let has_explicit_pub = tail_str.contains("event ")
-                    && tail_str.contains("published");
-                // A structured marker is as trustworthy as an explicit pub line
-                // → short idle threshold either way.
-                let has_strong_signal = has_explicit_pub || !marker_topics.is_empty();
-                let idle_required = if has_strong_signal { 8 } else { 60 };
-                if now - last_ms < idle_required * 1000 { continue; }
-                let lower = tail_str;
-                // Proceed to the detailed declared-topic check when we have a
-                // strong signal, a keyword marker, OR the role has simply been
-                // idle ≥60s. The latter lets CLIs that don't emit our marker
-                // (codex / gemini / aider) still be detected via a bare topic
-                // line — but only the candidate-pool below actually publishes,
-                // and only if a declared topic literally appears + files changed.
-                let idle_enough = now - last_ms >= 60 * 1000;
-                let hit = has_strong_signal
-                    || strong_markers.iter().any(|n| lower.contains(n))
-                    || idle_enough;
-                if !hit { continue; }
-                // Resolve workspace + role first so we can compute blocker ts
-                // before the file-change check (files written in a prior
-                // terminal session still count as "fresh" relative to the
-                // latest blocker event).
-                let ws_root = {
-                    let dbq = db.clone();
-                    let wsq = t.workspace_id.clone();
-                    let workspaces = tokio::task::spawn_blocking(move || dbq.list_workspaces())
-                        .await.ok().and_then(|r| r.ok()).unwrap_or_default();
-                    workspaces.into_iter().find(|w| w.id == wsq).map(|w| std::path::PathBuf::from(w.path))
-                };
-                let lib = match &ws_root {
-                    Some(root) => roles.with_workspace(root),
-                    None => (*roles).clone(),
-                };
-                let Some(role_def) = lib.get(&t.role).cloned() else { continue };
-                if role_def.handoff_topics.publishes.is_empty() { continue; }
-                // Which topics has this role already published?
-                let dbq = db.clone();
-                let wsq = t.workspace_id.clone();
-                let mine_events = tokio::task::spawn_blocking(move || dbq.list_events(&wsq, &[], 0, 200))
-                    .await.ok().and_then(|r| r.ok()).unwrap_or_default();
-                // Latest blocker event (feature.requested, *.failing, *.finding,
-                // *.rejected, *.rolled_back, *.broken, *.blocked) — any role's
-                // publishes that PREDATE this need to fire again.
-                let latest_blocker_ms = mine_events.iter()
-                    .filter(|e| is_blocker_topic_or_feature(&e.topic))
-                    .map(|e| e.created_unix_ms)
-                    .max().unwrap_or(0);
-                // Skip terminals that haven't logged anything since the
-                // latest blocker — they're stale and can't have valid
-                // completion claims for this round.
-                if latest_blocker_ms > 0 && last_ms < latest_blocker_ms {
-                    continue;
-                }
-                // Real-work check: count files written after the LATEST
-                // blocker for this workspace (or terminal launch — whichever
-                // is later). Lets resumed sessions credit prior writes.
-                // Use blocker timestamp when present (work in prior terminal
-                // sessions still counts); fall back to terminal launch.
-                let since_ms = if latest_blocker_ms > 0 { latest_blocker_ms } else { t.created_unix_ms };
-                let recent_files = ws_root.as_ref()
-                    .map(|r| collect_changed_files_since(r, since_ms))
-                    .unwrap_or_default();
-                // NOTE: the file-change requirement is enforced LATER and ONLY
-                // for the weak keyword path. An explicit topic signal (our
-                // marker, a bare topic line, or "Event X published") is trusted
-                // even with no new files — agents often verify existing work
-                // without rewriting it (idempotent rerun) yet still finished.
-                // (Detailed "candidate" log moved below — only emit when we
-                // actually have an unpublished topic to fire, so a role that
-                // already published doesn't spam the log every 10s tick.)
-                let mine_topics: std::collections::HashSet<String> = mine_events.iter()
-                    .filter(|e| e.from_role == role_def.name && e.created_unix_ms > latest_blocker_ms)
-                    .map(|e| e.topic.clone()).collect();
-                // Trust EXPLICIT announcements: parse pty for lines like
-                // "Event <topic> published" and publish only those topics
-                // (intersected with the role's declared handoffPublishes for
-                // safety). This avoids publishing topics the role has in its
-                // yaml by hallucination but never actually claimed.
-                let explicit_topics: Vec<String> = {
-                    let pat = "event ";
-                    let mut out: Vec<String> = Vec::new();
-                    let mut search = lower.as_str();
-                    while let Some(idx) = search.find(pat) {
-                        let after = &search[idx + pat.len()..];
-                        // Take chars until whitespace; token must contain '.'
-                        let token: String = after.chars()
-                            .take_while(|c| !c.is_whitespace() && *c != ':' && *c != ',' && *c != '!')
-                            .collect();
-                        let token_len = token.len();
-                        if token.contains('.') {
-                            // Confirm it's followed (loosely) by "published"
-                            let rest = &after[token_len..];
-                            if rest.contains("published") && !out.contains(&token) {
-                                out.push(token);
-                            }
-                        }
-                        // advance past this hit
-                        search = &after[token_len.max(1)..];
-                    }
-                    out
-                };
-                // Topic source priority:
-                //   1. structured [[handoff: …]] markers — deterministic
-                //   2. "Event <topic> published" prose — explicit but loose
-                //   3. declared publishes — only if a strong keyword marker hit
-                // Each is intersected with the role's declared publishes so a
-                // hallucinated topic never escapes onto the bus.
-                let declared_ok = |t: &String| {
-                    let t = t.to_lowercase();
-                    role_def.handoff_topics.publishes.iter().any(|p| {
-                        let p = p.to_lowercase();
-                        p == t || p.ends_with(&t) || t.ends_with(&p)
-                    })
-                };
-                // Bare topic on its own line: CLIs that don't speak our marker
-                // (codex / gemini / aider) often just print the topic name when
-                // done (the kickoff says "Publish logic.ready when done"). Match
-                // ONLY a line whose trimmed content equals a declared topic — so
-                // the instruction echo "Publish logic.ready when done" does NOT
-                // match, but the agent's final standalone "logic.ready" does.
-                let bare_topics: Vec<String> = role_def.handoff_topics.publishes.iter()
-                    .filter(|t| {
-                        let tl = t.to_lowercase();
-                        lower.lines().any(|ln| ln.trim() == tl)
-                    })
-                    .cloned().collect();
-                // Explicit topic signals (trusted without file changes):
-                let explicit_pool: Vec<String> = if !marker_topics.is_empty() {
-                    marker_topics.into_iter().filter(|t| declared_ok(t)).collect()
-                } else if !explicit_topics.is_empty() {
-                    explicit_topics.into_iter().filter(|t| declared_ok(t)).collect()
-                } else if !bare_topics.is_empty() {
-                    bare_topics
-                } else {
-                    Vec::new()
-                };
-                // Confidence: explicit signals (marker / announced / bare
-                // topic line) are VERIFIED; the keyword fallback below is
-                // only INFERRED and gets tagged so the UI can badge it.
-                let weak_path = explicit_pool.is_empty();
-                let candidate_pool: Vec<String> = if !explicit_pool.is_empty() {
-                    explicit_pool
-                } else if strong_markers.iter().any(|n| lower.contains(n)) && !recent_files.is_empty() {
-                    // Weak keyword path: only trust it if the role actually
-                    // wrote files since the blocker (guards against narration).
-                    role_def.handoff_topics.publishes.clone()
-                } else {
-                    Vec::new()
-                };
-                let mut unpub: Vec<String> = candidate_pool.into_iter()
-                    .filter(|t| !mine_topics.contains(t))
-                    .collect();
-                if unpub.is_empty() { continue; }
-                // Resolve mutual-exclusion pairs: pick at most one based on
-                // which appears LATER in the pty tail (more recent claim).
-                for (a, b) in exclusive_pairs {
-                    let has_a = unpub.iter().any(|t| t == a);
-                    let has_b = unpub.iter().any(|t| t == b);
-                    if has_a && has_b {
-                        let pos_a = lower.rfind(a);
-                        let pos_b = lower.rfind(b);
-                        let keep = match (pos_a, pos_b) {
-                            (Some(pa), Some(pb)) => if pa > pb { *a } else { *b },
-                            (Some(_), None)      => *a,
-                            (None, Some(_))      => *b,
-                            (None, None)         => *a,  // arbitrary
-                        };
-                        unpub.retain(|t| t == keep || (t != a && t != b));
-                    }
-                }
-                // De-dupe per topic (skip if fired in last 5 min)
-                unpub.retain(|topic| {
-                    let key = (t.id.clone(), topic.clone());
-                    let prev = last_fired.get(&key).copied().unwrap_or(0);
-                    if now - prev < 5 * 60 * 1000 { return false; }
-                    last_fired.insert(key, now);
-                    true
-                });
-                if unpub.is_empty() { continue; }
-                tracing::info!(role = %t.role, files = recent_files.len(), topics = ?unpub,
-                               "idle-watcher: completion detected → publishing");
-                let files = ws_root.as_ref().map(|r| collect_changed_files(r)).unwrap_or_default();
-                for topic in unpub {
-                    // Prefer the agent's own words: a [[handoff:]] marker
-                    // carries a summary WE told the agent to write. Fall back
-                    // to a generic line, tagged [inferred] on the weak path
-                    // so downstream consumers know the confidence level.
-                    let summary = marker_pairs.iter()
-                        .find(|(t, _)| t.eq_ignore_ascii_case(&topic))
-                        .map(|(_, s)| s.clone())
-                        .unwrap_or_else(|| if weak_path {
-                            format!("[inferred] auto-detected completion (idle {}s + keyword in pty tail)", (now - last_ms) / 1000)
-                        } else {
-                            format!("completion announced in terminal (idle {}s)", (now - last_ms) / 1000)
+            let mut files = Vec::new();
+            if let Some(root) = &root {
+                let open: Vec<TerminalRow> = bus.db.list_terminals(Some(&ws))?.into_iter()
+                    .filter(|t| t.closed_unix_ms.is_none()).collect();
+                let mine = open.iter().find(|t| t.role == role);
+                let dir = mine.map_or(root.clone(), |t| PathBuf::from(&t.cwd));
+                files = worktree::changed_files(&dir, mine.map_or(now - 5 * 60_000, |t| t.created_unix_ms));
+                if dir == worktree::dir(root, &role) {
+                    worktree::save(&dir, &role, &about);
+                    // Before anyone hears of it. An agent in the middle of
+                    // something is left alone; its brief says how to catch up.
+                    for next in lib.iter().filter(|r| r.name != role && subscribes(r, &about)) {
+                        let copy = worktree::dir(root, &next.name);
+                        let busy = open.iter().filter(|t| t.role == next.name).any(|t| {
+                            bus.db.last_term_log_ms(&t.id).ok().flatten().is_some_and(|last| now - last < 8_000)
                         });
-                    let dbq = db.clone();
-                    let wsq = t.workspace_id.clone();
-                    let from = role_def.name.clone();
-                    let topic_c = topic.clone();
-                    let summary_c = summary.clone();
-                    let files_c = files.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        dbq.insert_event(&wsq, &from, &topic_c, &summary_c, now, &files_c)
-                    }).await;
-                    tracing::info!(role = %role_def.name, topic = %topic, "idle-watcher: auto-published");
-                    // Fan out to subscribers headless.
-                    dispatch_event(
-                        db.clone(), _providers.clone(), lib.clone(),
-                        t.workspace_id.clone(), ws_root.clone(),
-                        role_def.name.clone(), topic, summary,
-                    );
+                        if copy.join(".git").exists() && !busy {
+                            worktree::bring_in(root, &copy, std::slice::from_ref(&role));
+                        }
+                    }
                 }
+            }
+            let id = bus.db.insert_event(&ws, &role, &about, &text, now, &files)?;
+            let event = PbEvent {
+                id, workspace_id: ws, from_role: role, topic: about, summary: text,
+                created_unix_ms: now, files_changed: files,
+            };
+            Ok((event, root, lib))
+        }).await??;
+        if !ws_id.is_empty() {
+            dispatch_event(
+                self.db.clone(), self.providers.clone(), lib.clone(), ws_id.into(), root,
+                from.into(), topic.into(), summary.into(),
+            );
+            if completion::is_problem(topic) {
+                spawn_auto_orchestrate_issue(
+                    self.db.clone(), self.providers.clone(), lib, ws_id.into(),
+                    from.into(), topic.into(), summary.into(),
+                );
+            }
+        }
+        Ok(event)
+    }
+}
+
+fn subscribes(role: &RoleDef, topic: &str) -> bool {
+    role.handoff_topics.subscribes.iter().any(|t| t.eq_ignore_ascii_case(topic))
+}
+
+/// The roles whose work this role builds on.
+fn upstream_of(lib: &RoleLibrary, role: &RoleDef) -> Vec<String> {
+    lib.iter()
+        .filter(|r| r.name != role.name && r.handoff_topics.publishes.iter().any(|t| subscribes(role, t)))
+        .map(|r| r.name.clone())
+        .collect()
+}
+
+/// Every 10s, look for roles whose agent finished without calling
+/// `publish_event`, and announce it for them. What counts as finished is
+/// decided in `completion`.
+fn spawn_idle_watcher(bus: Bus) {
+    const TAIL_BYTES: usize = 64 * 1024;
+    tokio::spawn(async move {
+        let mut seen = Watched::new();
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            let b = bus.clone();
+            let mut state = std::mem::take(&mut seen);
+            let look = tokio::task::spawn_blocking(move || {
+                let found = finished_roles(&b, &mut state, TAIL_BYTES);
+                (found, state)
+            }).await;
+            let Ok((found, state)) = look else { continue };
+            seen = state;
+            match found {
+                Ok(found) => for (ws, role, f) in found {
+                    info!(role = %role, topic = %f.topic, "finished without publishing: announcing it");
+                    if let Err(e) = bus.announce(&ws, &role, &f.topic, &f.summary).await {
+                        warn!(role = %role, error = %e, "could not announce");
+                    }
+                },
+                Err(e) => warn!(error = %e, "could not check for finished roles"),
             }
         }
     });
 }
 
-/// Same as `collect_changed_files` but uses `since_ms` as the mtime cutoff
-/// instead of "last 5 minutes". Use the terminal's `created_unix_ms` so the
-/// watcher sees every file the role wrote since it launched, regardless of
-/// how long the session took.
-fn collect_changed_files_since(root: &std::path::Path, since_ms: i64) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let git_dir = root.join(".git");
-    if git_dir.is_dir() {
-        // git is timestamp-agnostic — return current dirty set; caller
-        // doesn't strictly need the since_ms when git is available.
-        let output = std::process::Command::new("git")
-            .args(["status", "--porcelain"])
-            .current_dir(root)
-            .output();
-        if let Ok(o) = output {
-            for line in String::from_utf8_lossy(&o.stdout).lines() {
-                let trimmed = line.get(3..).unwrap_or("");
-                let path = trimmed.split(" -> ").last().unwrap_or(trimmed).trim();
-                if !path.is_empty() && out.len() < 40 {
-                    out.push(path.to_string());
-                }
-            }
-            return out;
-        }
-    }
-    // mtime walk, cutoff = since_ms (terminal launch time)
-    fn walk(dir: &std::path::Path, root: &std::path::Path, cutoff_ms: i64, out: &mut Vec<String>, depth: u32) {
-        if depth > 4 || out.len() >= 40 { return; }
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let s = name.to_string_lossy();
-            if s.starts_with('.') || s == "node_modules" || s == "target" || s == ".build" { continue; }
-            let path = entry.path();
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.is_dir() {
-                walk(&path, root, cutoff_ms, out, depth + 1);
-            } else if let Ok(mt) = meta.modified() {
-                let mt_ms = mt.duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis() as i64).unwrap_or(0);
-                if mt_ms >= cutoff_ms {
-                    if let Ok(rel) = path.strip_prefix(root) {
-                        out.push(rel.to_string_lossy().to_string());
-                    }
-                }
-            }
-            if out.len() >= 40 { return; }
-        }
-    }
-    walk(root, root, since_ms, &mut out, 0);
-    out
-}
+/// Per terminal: the markers dealt with, and the last output that was looked at
+/// after a long silence (there is nothing more to find in it).
+type Watched = std::collections::HashMap<String, (completion::Seen, i64)>;
 
-/// Best-effort list of files changed in `root` "recently".
-/// 1) If `.git` dir: run `git status --porcelain` and parse paths.
-/// 2) Else: walk `root` for files modified in the last 5 minutes.
-fn collect_changed_files(root: &std::path::Path) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let git_dir = root.join(".git");
-    if git_dir.is_dir() {
-        let output = std::process::Command::new("git")
-            .args(["status", "--porcelain"])
-            .current_dir(root)
-            .output();
-        if let Ok(o) = output {
-            for line in String::from_utf8_lossy(&o.stdout).lines() {
-                // Format: "XY path"  or "XY path -> newpath"
-                let trimmed = line.get(3..).unwrap_or("");
-                let path = trimmed.split(" -> ").last().unwrap_or(trimmed).trim();
-                if !path.is_empty() && out.len() < 40 {
-                    out.push(path.to_string());
-                }
-            }
-            return out;
-        }
+/// (workspace, role, what it finished) for every open role terminal.
+fn finished_roles(
+    bus: &Bus,
+    seen: &mut Watched,
+    tail: usize,
+) -> anyhow::Result<Vec<(String, String, completion::Finding)>> {
+    let db = &bus.db;
+    let all = db.list_terminals(None)?;
+    let spaces = db.list_workspaces()?;
+    let mut out = Vec::new();
+    seen.retain(|id, _| all.iter().any(|t| &t.id == id && t.closed_unix_ms.is_none()));
+    for t in all.iter().filter(|t| t.closed_unix_ms.is_none() && !t.role.is_empty()) {
+        let Some(last) = db.last_term_log_ms(&t.id)? else { continue };
+        let now = now_ms();
+        if now - last < 8_000 || seen.get(&t.id).is_some_and(|(_, done)| *done == last) { continue; }
+        let Some(ws) = spaces.iter().find(|w| w.id == t.workspace_id) else { continue };
+        let lib = bus.roles.with_workspace(std::path::Path::new(&ws.path));
+        let Some(role) = lib.get(&t.role) else { continue };
+        let publishes = &role.handoff_topics.publishes;
+        if publishes.is_empty() { continue; }
+        let events = db.list_events(&ws.id, &[], 0, 200)?;
+        let (seen, settled) = seen.entry(t.id.clone()).or_insert_with(|| {
+            // What this role said before: resumed sessions print it again.
+            let mut s = completion::Seen::new();
+            let before = all.iter().find(|p| {
+                p.workspace_id == t.workspace_id && p.role == t.role && p.created_unix_ms < t.created_unix_ms
+            });
+            let log = before.and_then(|p| db.read_term_log(&p.id, 256 * 1024).ok()).unwrap_or_default();
+            completion::remember(&mut s, publishes, completion::handoffs(&completion::plain_text(&log)));
+            completion::remember(&mut s, publishes, events.iter()
+                .filter(|e| e.from_role == t.role && e.created_unix_ms < t.created_unix_ms)
+                .map(|e| (e.topic.clone(), e.summary.clone())));
+            (s, 0)
+        });
+        if now - last >= 70_000 { *settled = last; }
+        let logged = costs::claude_session_file(&t.cwd, &t.session_id)
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|log| completion::logged_handoffs(&log, t.created_unix_ms))
+            .unwrap_or_default();
+        let round = completion::last_problem_ms(&events);
+        let text = completion::plain_text(&db.read_term_log(&t.id, tail)?);
+        let round_text = completion::plain_text(&db.read_term_log_since(&t.id, round, tail)?);
+        let found = completion::detect(&completion::Check {
+            role: &t.role, publishes, text: &text, round_text: &round_text, logged: &logged,
+            events: &events, quiet_ms: now - last, now_ms: now,
+        }, seen, || {
+            !worktree::changed_files(std::path::Path::new(&t.cwd), round.max(t.created_unix_ms)).is_empty()
+        });
+        out.extend(found.into_iter().map(|f| (ws.id.clone(), t.role.clone(), f)));
     }
-    // Fallback: mtime walk (max depth 4, last 5 min).
-    let cutoff_ms = now_ms() - 5 * 60 * 1000;
-    fn walk(dir: &std::path::Path, root: &std::path::Path, cutoff_ms: i64, out: &mut Vec<String>, depth: u32) {
-        if depth > 4 || out.len() >= 40 { return; }
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let s = name.to_string_lossy();
-            if s.starts_with('.') || s == "node_modules" || s == "target" || s == ".build" { continue; }
-            let path = entry.path();
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.is_dir() {
-                walk(&path, root, cutoff_ms, out, depth + 1);
-            } else if let Ok(mt) = meta.modified() {
-                let mt_ms = mt.duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis() as i64).unwrap_or(0);
-                if mt_ms >= cutoff_ms {
-                    if let Ok(rel) = path.strip_prefix(root) {
-                        out.push(rel.to_string_lossy().to_string());
-                    }
-                }
-            }
-            if out.len() >= 40 { return; }
-        }
-    }
-    walk(root, root, cutoff_ms, &mut out, 0);
-    out
-}
-
-/// Fan an event out to every workspace role that subscribes to its topic
-/// (except the publisher), running each as a headless agentic turn. Headless
-/// turns may read but not write/shell (no human to approve), and their own
-/// handoffs are recorded WITHOUT re-dispatching, to prevent storms.
-/// Topics that signal a downstream role flagged a blocker — should auto-fire
-/// OrchestrateIssue so PM writes fix-tasks for upstream owners.
-fn is_blocker_topic(topic: &str) -> bool {
-    let t = topic.to_lowercase();
-    if t == "feature.requested" { return false; }  // feature triggers separately
-    let suffixes = [".failing", ".failed", ".finding", ".rejected",
-                    ".rolled_back", ".broken", ".blocked"];
-    suffixes.iter().any(|s| t.ends_with(s))
-}
-
-/// Includes feature.requested for "reopens roles" detection.
-fn is_blocker_topic_or_feature(topic: &str) -> bool {
-    topic == "feature.requested" || is_blocker_topic(topic)
+    Ok(out)
 }
 
 /// Spawn an OrchestrateIssue call in the background so the caller's
@@ -626,7 +353,6 @@ fn spawn_auto_orchestrate_issue(
     providers: Arc<ProviderRegistry>,
     lib: RoleLibrary,
     workspace_id: String,
-    workspace_root: Option<std::path::PathBuf>,
     from_role: String,
     topic: String,
     summary: String,
@@ -649,9 +375,13 @@ fn spawn_auto_orchestrate_issue(
         let event_log = events.iter()
             .map(|e| format!("@{} -> {}: {}", e.from_role, e.topic, e.summary))
             .collect::<Vec<_>>().join("\n");
-        // Default PM provider
-        let Some(provider) = providers.get("anthropic") else { return };
-        let pm = usta_pm::Pm::new(provider, "claude-haiku-4-5-20251001".to_string());
+        let pm = match planner(&providers, "", "", Job::Small).await {
+            Ok(pm) => pm,
+            Err(e) => {
+                tracing::warn!(topic = %topic, error = %e.message(), "auto-orchestrate-issue: nobody to plan");
+                return;
+            }
+        };
         match pm.orchestrate_issue(&team_yaml, &event_log, &from_role, &topic, &summary).await {
             Ok((plan_summary, plan)) => {
                 tracing::info!(topic = %topic, roles = plan.len(),
@@ -676,10 +406,32 @@ fn spawn_auto_orchestrate_issue(
                 tracing::warn!(topic = %topic, error = %e, "auto-orchestrate-issue failed");
             }
         }
-        let _ = workspace_root;
     });
 }
 
+/// How much thought a planning job needs: a whole team, or one short task.
+enum Job { Big, Small }
+
+/// The project manager, on the provider and model asked for. Either may be
+/// empty: then on what the user has, with a model that suits the job.
+async fn planner(providers: &ProviderRegistry, provider: &str, model: &str, job: Job) -> Result<usta_pm::Pm, Status> {
+    let provider = providers.planner(provider).await
+        .map_err(|e| Status::failed_precondition(e.to_string()))?;
+    let offered = provider.default_models();
+    let model = match (model, job) {
+        ("", Job::Big) => offered.first().cloned().unwrap_or_default(),
+        ("", Job::Small) => usta_providers::models::quick(&offered),
+        (m, _) => m.to_string(),
+    };
+    Ok(usta_pm::Pm::new(provider, model))
+}
+
+/// Fan an event out to every workspace role that subscribes to its topic
+/// (except the publisher), running each as a headless agentic turn. Headless
+/// turns may read but not write/shell (no human to approve), and their own
+/// handoffs are recorded WITHOUT re-dispatching, to prevent storms.
+/// Roles with a CLI are left out: their agent hears of it in its terminal, and a
+/// second, hidden one would cost extra and do the same work twice.
 fn dispatch_event(
     db: Arc<Db>,
     providers: Arc<ProviderRegistry>,
@@ -690,15 +442,15 @@ fn dispatch_event(
     topic: String,
     summary: String,
 ) {
+    let in_terminal: Vec<String> = db.list_terminals(Some(&ws_id)).unwrap_or_default().into_iter()
+        .filter(|t| t.closed_unix_ms.is_none()).map(|t| t.role).collect();
     for role in lib.iter() {
         if role.name == from_role {
             continue;
         }
-        // Case-insensitive exact match. With graph-repaired teams (topics
-        // normalized at build), producer and consumer strings are identical,
-        // so this lines the headless fan-out up with what the UI shows ready.
-        let topic_lc = topic.to_lowercase();
-        if !role.handoff_topics.subscribes.iter().any(|t| t.to_lowercase() == topic_lc) {
+        if !subscribes(role, &topic) || !role.cli_command.trim().is_empty()
+            || in_terminal.iter().any(|r| r == &role.name)
+        {
             continue;
         }
         let Some(provider) = providers.get(&role.default_provider) else { continue };
@@ -807,7 +559,7 @@ async fn run_role_headless(
     }
     // Record (but do not re-dispatch) this role's own handoffs.
     let allowed = role.handoff_topics.publishes.clone();
-    for (t, s) in parse_handoffs(&full) {
+    for (t, s) in completion::handoffs(&full) {
         if allowed.is_empty() || allowed.iter().any(|x| x == &t) {
             let (db3, ws3, rn3) = (db.clone(), ws_id.clone(), role.name.clone());
             let _ = tokio::task::spawn_blocking(move || {
@@ -948,50 +700,6 @@ fn allow_only_usta(mut cfg: serde_json::Value, ours: bool) -> serde_json::Value 
 
 /// Remove every .yaml/.yml in the workspace roles dir so a fresh team
 /// replaces (not merges with) the old one.
-/// Create (or reuse) a git worktree for a role at
-/// `<ws>/.usta/worktrees/<role>` on branch `usta/<role>`.
-/// Returns None when the workspace isn't a git repo or git fails —
-/// caller falls back to the shared workspace dir.
-fn ensure_role_worktree(ws_path: &str, role: &str) -> Option<std::path::PathBuf> {
-    let root = std::path::Path::new(ws_path);
-    if !root.join(".git").exists() { return None; }
-    let safe: String = role.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
-        .collect();
-    let wt_dir = root.join(".usta").join("worktrees").join(&safe);
-    let branch = format!("usta/{safe}");
-    // Reuse an existing, valid worktree.
-    if wt_dir.join(".git").exists() { return Some(wt_dir); }
-    let _ = std::fs::create_dir_all(wt_dir.parent()?);
-    // Keep agent worktrees out of the repo's own history.
-    append_gitignore_line(root, ".usta/worktrees/");
-    let git = |args: &[&str]| std::process::Command::new("git")
-        .arg("-C").arg(ws_path).args(args).output();
-    // Branch may already exist from a previous run → plain add; else -b.
-    let branch_exists = git(&["rev-parse", "--verify", &branch])
-        .map(|o| o.status.success()).unwrap_or(false);
-    let out = if branch_exists {
-        git(&["worktree", "add", &wt_dir.to_string_lossy(), &branch])
-    } else {
-        git(&["worktree", "add", "-b", &branch, &wt_dir.to_string_lossy()])
-    };
-    match out {
-        Ok(o) if o.status.success() => {
-            tracing::info!(role = %role, dir = %wt_dir.display(), "worktree ready");
-            Some(wt_dir)
-        }
-        Ok(o) => {
-            tracing::warn!(role = %role, err = %String::from_utf8_lossy(&o.stderr),
-                           "worktree add failed — using shared dir");
-            None
-        }
-        Err(e) => {
-            tracing::warn!(role = %role, err = %e, "git not available — using shared dir");
-            None
-        }
-    }
-}
-
 /// Append a line to `<root>/.gitignore` if not already present.
 fn append_gitignore_line(root: &std::path::Path, line: &str) {
     let gi = root.join(".gitignore");
@@ -1034,14 +742,81 @@ fn sanitize_role_name(s: &str) -> String {
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cli { Claude, Codex, Gemini, Aider }
+
+impl Cli {
+    fn of(command: &str) -> Option<Cli> {
+        let bin = command.split_whitespace().next()?;
+        match bin.rsplit('/').next()? {
+            "claude" => Some(Cli::Claude),
+            "codex" => Some(Cli::Codex),
+            "gemini" => Some(Cli::Gemini),
+            "aider" => Some(Cli::Aider),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Session { None, New(String), Resume(String) }
+
+impl Session {
+    fn id(&self) -> String {
+        match self { Session::None => String::new(), Session::New(id) | Session::Resume(id) => id.clone() }
+    }
+}
+
+/// The launch command with the role's brief (a file) built in.
+fn with_brief(command: &str, cli: Cli, file: &str, session: &Session) -> String {
+    let (bin, args) = command.trim().split_once(char::is_whitespace).unwrap_or((command.trim(), ""));
+    let file = shell_quote(file);
+    match cli {
+        Cli::Claude => {
+            let session = match session {
+                Session::None => String::new(),
+                Session::New(id) => format!(" --session-id {id}"),
+                Session::Resume(id) => format!(" --resume {id}"),
+            };
+            // A key in the user's shell setup must not win over their Claude
+            // login: that would bill the API instead of their plan.
+            format!("unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; {bin}{session} --append-system-prompt \"$(cat {file})\" {args}")
+        }
+        Cli::Codex => format!("{bin} -c \"$(cat {file})\" {args}"),
+        Cli::Aider => format!("{bin} --read {file} {args}"),
+        // No flag for it: the app's first message points at the file.
+        Cli::Gemini => command.trim().into(),
+    }
+}
+
 /// Build the system-prompt brief injected into `claude --append-system-prompt`.
-fn render_role_brief(role: &RoleDef, workspace_path: &str) -> String {
+/// `cwd` is where the agent works: the project folder, or the role's own copy.
+fn render_role_brief(role: &RoleDef, workspace_path: &str, cwd: &str, upstream: &[String], is_claude: bool) -> String {
     let mut out = String::new();
     out.push_str(&format!(
         "You are the @{name} specialist on the Usta team working in {ws}.\n\n",
         name = role.name,
-        ws = workspace_path
+        ws = cwd
     ));
+    let own_copy = cwd != workspace_path;
+    if own_copy {
+        let mates = if upstream.is_empty() { String::new() } else {
+            format!(
+                "You build on the work of {}. Usta commits a role's work when it publishes and \
+                 brings it in here before you start. If something they announced is missing, run \
+                 `git merge usta/<role>` here and sort out any conflict.\n",
+                upstream.iter().map(|r| format!("@{r}")).collect::<Vec<_>>().join(", ")
+            )
+        };
+        out.push_str(&format!(
+            "## Your own copy of the project\n\
+             This folder is a git worktree on your branch `{branch}`. Every role has its own, so \
+             nobody overwrites anybody. Work and commit here only; the user merges branches into \
+             the project ({workspace_path}). Files under `.usta/` (attachments, memory.md) live in \
+             the project folder: use {workspace_path}/.usta/...\n{mates}\n",
+            branch = worktree::branch(&role.name),
+        ));
+    }
 
     // HARD RULE up top so claude can't miss it. Without publish_event, the
     // event bus has no idea the role finished and the whole orchestration
@@ -1091,7 +866,9 @@ fn render_role_brief(role: &RoleDef, workspace_path: &str) -> String {
                  you design or implement — do not guess at contents from the filename.\n",
             );
             for f in files {
-                out.push_str(&format!("- `{}/{}`\n", attachments::DIR, f));
+                // The role's own copy doesn't have them.
+                let base = if own_copy { format!("{workspace_path}/") } else { String::new() };
+                out.push_str(&format!("- `{base}{}/{}`\n", attachments::DIR, f));
             }
             out.push('\n');
         }
@@ -1115,6 +892,7 @@ fn render_role_brief(role: &RoleDef, workspace_path: &str) -> String {
     // Universal skills: every role gets these regardless of yaml, so the
     // whole team always has memory recall + interview-first + TDD + diagnose
     // + refactor + PRD/issues helpers. Yaml-specific skills append after.
+    if is_claude {
     let universal: &[&str] = &[
         "memory-recall", "grill-me", "tdd", "diagnose",
         "improve-codebase-architecture", "to-prd", "to-issues",
@@ -1127,6 +905,7 @@ fn render_role_brief(role: &RoleDef, workspace_path: &str) -> String {
         "\n## Claude skills available (use any time)\n{}\n",
         all_skills.iter().map(|s| format!("- {s}")).collect::<Vec<_>>().join("\n")
     ));
+    }
     // Caveman terse-mode: every claude pane shares one team voice — short,
     // technical, no filler. Cuts tokens ~75% across the whole project.
     out.push_str(
@@ -1265,7 +1044,8 @@ fn role_to_pb(r: &RoleDef) -> PbRole {
         emoji: r.emoji.clone(),
         description: r.description.clone(),
         default_provider: r.default_provider.clone(),
-        default_model: r.default_model.clone(),
+        // What it would really run on: the one it names may be gone.
+        default_model: usta_providers::models::current(&r.default_model),
         allowed_tools: r.allowed_tools.clone(),
         source_path: r.source.to_string_lossy().into_owned(),
         scope: r.scope.as_str().to_string(),
@@ -1498,9 +1278,15 @@ impl Usta for UstaSvc {
         // other's files. Falls back silently to the shared dir when the
         // workspace isn't a git repo or worktree setup fails.
         if r.use_worktree && !r.role.is_empty() {
-            if let Some(wt) = ensure_role_worktree(&workspace.path, &r.role) {
-                cwd = wt.to_string_lossy().into_owned();
-            }
+            let (ws, role) = (PathBuf::from(&workspace.path), r.role.clone());
+            let lib = self.roles.with_workspace(&ws);
+            let wt = tokio::task::spawn_blocking(move || {
+                let wt = worktree::ensure(&ws, &role)?;
+                let upstream = lib.get(&role).map(|r| upstream_of(&lib, r)).unwrap_or_default();
+                worktree::bring_in(&ws, &wt, &upstream);
+                Some(wt)
+            }).await.ok().flatten();
+            if let Some(wt) = wt { cwd = wt.to_string_lossy().into_owned(); }
         }
         let cols = if r.cols > 0 { r.cols as u16 } else { 120 };
         let rows = if r.rows > 0 { r.rows as u16 } else { 32 };
@@ -1511,6 +1297,7 @@ impl Usta for UstaSvc {
         // We may rewrite the launch command below to inject the role's
         // system prompt into `claude --append-system-prompt ...`.
         let mut effective_command = r.command.clone();
+        let mut session_id = String::new();
         if has_command {
             // Give the CLI agent + its MCP child the bus context.
             extra_env.push(("USTA_SOCKET".into(), self.socket_path.clone()));
@@ -1524,60 +1311,34 @@ impl Usta for UstaSvc {
             // Allow MCP servers from this project without prompting.
             write_claude_settings(&cwd);
 
-            // For claude (Claude Code) launches with a role: write a per-role
-            // brief and append it to the system prompt so the CLI knows who it
-            // is, what it owns, and how to use the Usta bus.
-            if !r.role.is_empty() && effective_command.trim_start().starts_with("claude") {
+            // Tell the agent who it is on this team: its brief goes into the
+            // CLI's own instructions.
+            if let Some(cli) = Cli::of(&effective_command).filter(|_| !r.role.is_empty()) {
                 let lib = self.roles.with_workspace(std::path::Path::new(&workspace.path));
                 if let Some(role) = lib.get(&r.role) {
-                    let brief = render_role_brief(role, &workspace.path);
-                    let abs_brief = std::path::PathBuf::from(&workspace.path)
-                        .join(format!(".usta/agents/{}.md", sanitize_role_name(&r.role)));
-                    if let Some(parent) = abs_brief.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    let _ = std::fs::write(&abs_brief, brief);
-                    // Rewrite: `claude [args]` -> `unset *_KEY; claude --append-system-prompt "$(cat <ws>/.usta/agents/<role>.md)" [args]`
-                    // Unset prevents "auth conflict" warning when user has
-                    // ANTHROPIC_API_KEY exported in shell rc — Pro/Max token
-                    // from claude.ai login should win for CLI sessions.
-                    let trimmed = effective_command.trim_start();
-                    let (head, tail) = trimmed.split_once(char::is_whitespace).unwrap_or((trimmed, ""));
-                    // If this role had a prior terminal in this workspace, add
-                    // --continue so claude resumes its last session (real memory)
-                    // instead of starting cold. First launch omits it.
-                    let cont = {
-                        let dbq = self.db.clone();
-                        let wsq = workspace.id.clone();
-                        let roleq = r.role.clone();
-                        let prev = tokio::task::spawn_blocking(move || dbq.previous_terminal_id(&wsq, &roleq))
-                            .await.ok().and_then(|x| x.ok()).flatten();
-                        // Only use --continue when BOTH our DB has a prior
-                        // term AND claude actually has a session file for
-                        // this cwd. Otherwise claude prints "No conversation
-                        // found to continue" and dies before any prompt.
-                        // Claude stores sessions at:
-                        //   ~/.claude/projects/<cwd-escaped>/<uuid>.jsonl
-                        // Path escape = replace each `/` with `-`.
-                        let has_session = if prev.is_some() {
-                            let encoded = workspace.path.replace('/', "-");
-                            let home = std::env::var("HOME").unwrap_or_default();
-                            let dir = std::path::PathBuf::from(home)
-                                .join(".claude").join("projects").join(&encoded);
-                            std::fs::read_dir(&dir).map(|rd|
-                                rd.filter_map(|e| e.ok()).any(|e|
-                                    e.path().extension().map(|x| x == "jsonl").unwrap_or(false))
-                            ).unwrap_or(false)
-                        } else { false };
-                        if has_session { " --continue" } else { "" }
-                    };
-                    effective_command = format!(
-                        "unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; {head}{cont} --append-system-prompt \"$(cat {brief})\" {tail}",
-                        head = head,
-                        cont = cont,
-                        brief = shell_quote(&abs_brief.to_string_lossy()),
-                        tail = tail
+                    let brief = render_role_brief(
+                        role, &workspace.path, &cwd, &upstream_of(&lib, role), cli == Cli::Claude,
                     );
+                    // Gemini reads files in its own folder only.
+                    let home = if cli == Cli::Gemini { &cwd } else { &workspace.path };
+                    let file = PathBuf::from(home)
+                        .join(format!(".usta/agents/{}.md", sanitize_role_name(&r.role)));
+                    if let Some(parent) = file.parent() { let _ = std::fs::create_dir_all(parent); }
+                    let (file, body) = if cli == Cli::Codex {
+                        // A JSON string is a valid TOML one.
+                        let toml = format!("developer_instructions={}", serde_json::Value::from(brief));
+                        (file.with_extension("codex.toml"), toml)
+                    } else {
+                        (file, brief)
+                    };
+                    let _ = std::fs::write(&file, body);
+                    let session = if cli == Cli::Claude {
+                        self.claude_session(&workspace.id, &r.role, &cwd, &effective_command).await
+                    } else {
+                        Session::None
+                    };
+                    effective_command = with_brief(&effective_command, cli, &file.to_string_lossy(), &session);
+                    session_id = session.id();
                 }
             }
             // Codex reads ~/.codex/config.toml [mcp_servers], NOT .mcp.json,
@@ -1617,6 +1378,7 @@ impl Usta for UstaSvc {
             .create(spec)
             .await
             .map_err(|e| Status::internal(format!("pty create: {e}")))?;
+        let output = term_arc.subscribe();
 
         // Preload scrollback from any previous (workspace, role) terminal so
         // the new session opens with prior history visible above its fresh prompt.
@@ -1644,50 +1406,6 @@ impl Usta for UstaSvc {
             }
         }
 
-        // Mirror pty output → DB for future restart replay (batched ~512ms).
-        {
-            let mut rx = term_arc.subscribe();
-            let dbm = self.db.clone();
-            let tid = id.clone();
-            tokio::spawn(async move {
-                let mut buf: Vec<u8> = Vec::with_capacity(8192);
-                let mut last_flush = std::time::Instant::now();
-                loop {
-                    tokio::select! {
-                        msg = rx.recv() => {
-                            match msg {
-                                Ok(bytes) => {
-                                    buf.extend_from_slice(&bytes);
-                                    if buf.len() >= 64 * 1024 || last_flush.elapsed() >= std::time::Duration::from_millis(500) {
-                                        let to_write = std::mem::take(&mut buf);
-                                        let dbf = dbm.clone();
-                                        let tidf = tid.clone();
-                                        let _ = tokio::task::spawn_blocking(move || dbf.append_term_log(&tidf, &to_write, now_ms())).await;
-                                        last_flush = std::time::Instant::now();
-                                    }
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                        _ = tokio::time::sleep(std::time::Duration::from_millis(750)) => {
-                            if !buf.is_empty() {
-                                let to_write = std::mem::take(&mut buf);
-                                let dbf = dbm.clone();
-                                let tidf = tid.clone();
-                                let _ = tokio::task::spawn_blocking(move || dbf.append_term_log(&tidf, &to_write, now_ms())).await;
-                                last_flush = std::time::Instant::now();
-                            }
-                        }
-                    }
-                }
-                if !buf.is_empty() {
-                    let dbf = dbm.clone();
-                    let tidf = tid.clone();
-                    let _ = tokio::task::spawn_blocking(move || dbf.append_term_log(&tidf, &buf, now_ms())).await;
-                }
-            });
-        }
-
         let created = now_ms();
         let row = TerminalRow {
             id: id.clone(),
@@ -1697,6 +1415,7 @@ impl Usta for UstaSvc {
             created_unix_ms: created,
             closed_unix_ms: None,
             role: r.role.clone(),
+            session_id,
         };
         let db = self.db.clone();
         let row2 = row.clone();
@@ -1704,6 +1423,50 @@ impl Usta for UstaSvc {
             .await
             .unwrap()
             .map_err(|e| Status::internal(e.to_string()))?;
+
+        // Mirror pty output → DB for future restart replay (batched ~512ms).
+        {
+            let mut rx = output;
+            let dbm = self.db.clone();
+            let tid = id.clone();
+            tokio::spawn(async move {
+                use tokio::sync::broadcast::error::RecvError;
+                // Enough to replay a session; a busy TUI writes far more.
+                const KEEP: usize = 4 * 1024 * 1024;
+                let mut buf: Vec<u8> = Vec::with_capacity(8192);
+                let mut since_trim = 0;
+                let mut due = std::time::Instant::now();
+                loop {
+                    let wait = if buf.is_empty() { std::time::Duration::from_secs(3600) }
+                        else { due.saturating_duration_since(std::time::Instant::now()) };
+                    let open = tokio::select! {
+                        msg = rx.recv() => match msg {
+                            Ok(bytes) => {
+                                if buf.is_empty() { due = std::time::Instant::now() + std::time::Duration::from_millis(500); }
+                                buf.extend_from_slice(&bytes);
+                                true
+                            }
+                            // A burst outran us: some output is lost, the rest still counts.
+                            Err(RecvError::Lagged(_)) => true,
+                            Err(RecvError::Closed) => false,
+                        },
+                        _ = tokio::time::sleep(wait) => true,
+                    };
+                    if !buf.is_empty() && (!open || buf.len() >= 64 * 1024 || std::time::Instant::now() >= due) {
+                        let data = std::mem::take(&mut buf);
+                        since_trim += data.len();
+                        let trim = since_trim >= KEEP;
+                        if trim { since_trim = 0; }
+                        let (db, id) = (dbm.clone(), tid.clone());
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = db.append_term_log(&id, &data, now_ms());
+                            if trim { let _ = db.trim_term_log(&id, KEEP); }
+                        }).await;
+                    }
+                    if !open { break; }
+                }
+            });
+        }
 
         Ok(Response::new(term_row_to_pb(&row, true)))
     }
@@ -2005,9 +1768,7 @@ impl Usta for UstaSvc {
         }
 
         // For auto inter-agent dispatch on handoff.
-        let dispatch_providers = self.providers.clone();
-        let dispatch_roles = self.roles.clone();
-        let dispatch_ws_root = ws_root.clone();
+        let bus = self.bus();
 
         // Approval channel: exec sends (call_id, name, input) when a tool
         // needs user approval; the mapped stream forwards it to the client.
@@ -2091,25 +1852,11 @@ impl Usta for UstaSvc {
                                             db3.insert_agent_msg(&ws3, &rn, "assistant", &body, now_ms())
                                         }).await;
                                     }
-                                    for (topic, summary) in parse_handoffs(&full) {
+                                    for (topic, summary) in completion::handoffs(&full) {
                                         if allowed_pub.is_empty() || allowed_pub.iter().any(|t| t == &topic) {
-                                            let db2 = db.clone();
-                                            let ws2 = ws_id.clone();
-                                            let from = role_name.clone();
-                                            let (t2, s2) = (topic.clone(), summary.clone());
-                                            let _ = tokio::task::spawn_blocking(move || {
-                                                db2.insert_event(&ws2, &from, &t2, &s2, now_ms(), &[])
-                                            }).await;
-                                            // Auto-react: fan out to subscribers.
-                                            let lib = match &dispatch_ws_root {
-                                                Some(root) => dispatch_roles.with_workspace(root),
-                                                None => (*dispatch_roles).clone(),
-                                            };
-                                            dispatch_event(
-                                                db.clone(), dispatch_providers.clone(), lib,
-                                                ws_id.clone(), dispatch_ws_root.clone(),
-                                                role_name.clone(), topic.clone(), summary.clone(),
-                                            );
+                                            if let Err(e) = bus.announce(&ws_id, &role_name, &topic, &summary).await {
+                                                warn!(error = %e, "could not announce");
+                                            }
                                         }
                                     }
                                 }
@@ -2133,16 +1880,7 @@ impl Usta for UstaSvc {
         req: Request<AnalyzeRequest>,
     ) -> Result<Response<PbAnalysis>, Status> {
         let r = req.into_inner();
-        let provider_name = if r.provider.is_empty() { "anthropic".to_string() } else { r.provider };
-        let model = if r.model.is_empty() {
-            "claude-sonnet-4-6".to_string()
-        } else {
-            r.model
-        };
-        let provider = self
-            .providers
-            .get(&provider_name)
-            .ok_or_else(|| Status::not_found(format!("unknown provider '{provider_name}'")))?;
+        let pm = planner(&self.providers, &r.provider, &r.model, Job::Big).await?;
 
         // Resolve workspace path.
         let db = self.db.clone();
@@ -2156,7 +1894,6 @@ impl Usta for UstaSvc {
             .find(|w| w.id == ws_id)
             .ok_or_else(|| Status::not_found(format!("workspace '{ws_id}' not found")))?;
 
-        let pm = usta_pm::Pm::new(provider, model);
         let root = std::path::PathBuf::from(&ws.path);
         let analysis = pm
             .analyze(&root)
@@ -2196,12 +1933,7 @@ impl Usta for UstaSvc {
         req: Request<ApplyTeamRequest>,
     ) -> Result<Response<ApplyTeamResponse>, Status> {
         let r = req.into_inner();
-        let provider_name = if r.provider.is_empty() { "anthropic".into() } else { r.provider };
-        let model = if r.model.is_empty() { "claude-sonnet-4-6".into() } else { r.model };
-        let provider = self
-            .providers
-            .get(&provider_name)
-            .ok_or_else(|| Status::not_found(format!("unknown provider '{provider_name}'")))?;
+        let pm = planner(&self.providers, &r.provider, &r.model, Job::Big).await?;
 
         let db = self.db.clone();
         let ws_id = r.workspace_id.clone();
@@ -2214,7 +1946,6 @@ impl Usta for UstaSvc {
             .find(|w| w.id == ws_id)
             .ok_or_else(|| Status::not_found(format!("workspace '{ws_id}' not found")))?;
 
-        let pm = usta_pm::Pm::new(provider, model);
         let root = std::path::PathBuf::from(&ws.path);
         let analysis = pm
             .analyze(&root)
@@ -2523,18 +2254,12 @@ impl Usta for UstaSvc {
         req: Request<ProposeProjectRequest>,
     ) -> Result<Response<PbProjectProposal>, Status> {
         let r = req.into_inner();
-        let provider_name = if r.provider.is_empty() { "anthropic".into() } else { r.provider };
-        let model = if r.model.is_empty() { "claude-sonnet-4-6".into() } else { r.model };
-        let provider = self
-            .providers
-            .get(&provider_name)
-            .ok_or_else(|| Status::not_found(format!("unknown provider '{provider_name}'")))?;
+        let pm = planner(&self.providers, &r.provider, &r.model, Job::Big).await?;
 
         // Attachments reach the PM two ways: visual ones as real vision
         // blocks, everything else as a text manifest appended to the idea.
         let idea_with_refs = format!("{}{}", r.idea, attachments::manifest(&r.attachments));
         let parts = attachments::content_parts(&r.attachments);
-        let pm = usta_pm::Pm::new(provider, model);
         let proposal = pm
             .propose_from_idea_with(&idea_with_refs, parts)
             .await
@@ -2549,13 +2274,9 @@ impl Usta for UstaSvc {
     ) -> Result<Response<GrillQuestionsResponse>, Status> {
         let r = req.into_inner();
         let proposal = r.proposal.ok_or_else(|| Status::invalid_argument("missing proposal"))?;
-        let provider_name = if r.provider.is_empty() { "anthropic".into() } else { r.provider };
-        let model = if r.model.is_empty() { "claude-haiku-4-5-20251001".into() } else { r.model };
-        let provider = self.providers.get(&provider_name)
-            .ok_or_else(|| Status::not_found(format!("unknown provider '{provider_name}'")))?;
+        let pm = planner(&self.providers, &r.provider, &r.model, Job::Small).await?;
         let proposal_json = serde_json::to_string(&pb_proposal_to_pm(&proposal))
             .map_err(|e| Status::internal(format!("serialize proposal: {e}")))?;
-        let pm = usta_pm::Pm::new(provider, model);
         let qs = pm.generate_grill_questions(&r.idea, &proposal_json)
             .await
             .map_err(|e| Status::internal(format!("grill: {e:#}")))?;
@@ -2575,10 +2296,7 @@ impl Usta for UstaSvc {
     ) -> Result<Response<PbProjectProposal>, Status> {
         let r = req.into_inner();
         let current = r.current_proposal.ok_or_else(|| Status::invalid_argument("missing current_proposal"))?;
-        let provider_name = if r.provider.is_empty() { "anthropic".into() } else { r.provider };
-        let model = if r.model.is_empty() { "claude-sonnet-4-6".into() } else { r.model };
-        let provider = self.providers.get(&provider_name)
-            .ok_or_else(|| Status::not_found(format!("unknown provider '{provider_name}'")))?;
+        let pm = planner(&self.providers, &r.provider, &r.model, Job::Big).await?;
         let proposal_json = serde_json::to_string(&pb_proposal_to_pm(&current))
             .map_err(|e| Status::internal(format!("serialize proposal: {e}")))?;
         // Build (question, answer, rationale) triples by id-match.
@@ -2588,7 +2306,6 @@ impl Usta for UstaSvc {
             .filter_map(|a| by_id.get(&a.id).map(|q|
                 (q.question.clone(), a.answer.clone(), q.rationale.clone())))
             .collect();
-        let pm = usta_pm::Pm::new(provider, model);
         let refined = pm.refine_proposal(&r.idea, &proposal_json, &pairs)
             .await
             .map_err(|e| Status::internal(format!("refine: {e:#}")))?;
@@ -2726,12 +2443,17 @@ impl Usta for UstaSvc {
             .filter(|t| !t.role.is_empty())
             .map(|t| costs::TermWindow {
                 role: t.role,
+                cwd: t.cwd,
+                session_id: t.session_id,
                 created_ms: t.created_unix_ms,
                 closed_ms: t.closed_unix_ms,
             })
             .collect::<Vec<_>>();
         let ws_path = ws.path.clone();
-        let usage = tokio::task::spawn_blocking(move || costs::compute(&ws_path, &terms))
+        let usage = tokio::task::spawn_blocking(move || {
+            let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+            costs::compute(&home, &ws_path, &terms)
+        })
             .await
             .map_err(|e| Status::internal(format!("cost scan: {e}")))?;
         let mut roles: Vec<RoleCost> = usage.into_iter()
@@ -2869,8 +2591,7 @@ impl Usta for UstaSvc {
             let db_arc = self.db.clone();
             let ws_id = row.id.clone();
             let ws_path = row.path.clone();
-            let provider_name = if r.provider.is_empty() { "anthropic".to_string() } else { r.provider.clone() };
-            let model = if r.model.is_empty() { "claude-haiku-4-5-20251001".to_string() } else { r.model.clone() };
+            let (provider_name, model) = (r.provider.clone(), r.model.clone());
             tokio::spawn(async move {
                 let lib = roles_lib.with_workspace(std::path::Path::new(&ws_path));
                 let mut team_yaml = String::new();
@@ -2884,8 +2605,7 @@ impl Usta for UstaSvc {
                 // if PM call fails.
                 let _ = db_arc.insert_event(&ws_id, "user", "feature.requested",
                     &kickoff_text, now_ms(), &[]);
-                let Some(provider) = providers.get(&provider_name) else { return; };
-                let pm = usta_pm::Pm::new(provider, model);
+                let Ok(pm) = planner(&providers, &provider_name, &model, Job::Small).await else { return };
                 let Ok((plan_summary, plan)) = pm.orchestrate_feature(
                     &team_yaml, "(scaffold)", &kickoff_text).await else { return; };
                 for (role_name, task) in &plan {
@@ -2913,70 +2633,12 @@ impl Usta for UstaSvc {
         req: Request<PublishEventRequest>,
     ) -> Result<Response<PbEvent>, Status> {
         let r = req.into_inner();
-        let db = self.db.clone();
-        let now = now_ms();
-        let (ws, from, topic, summary) = (r.workspace_id, r.from_role, r.topic, r.summary);
-        if topic.trim().is_empty() {
+        if r.topic.trim().is_empty() {
             return Err(Status::invalid_argument("topic required"));
         }
-        // Look up workspace root for file-diff
-        let ws_root: Option<std::path::PathBuf> = {
-            let dbq = self.db.clone();
-            let wsq = ws.clone();
-            let workspaces = tokio::task::spawn_blocking(move || dbq.list_workspaces())
-                .await.unwrap().unwrap_or_default();
-            workspaces.into_iter().find(|w| w.id == wsq).map(|w| std::path::PathBuf::from(w.path))
-        };
-        // Files changed since previous event (any role) using git if available.
-        let files: Vec<String> = ws_root.as_ref()
-            .map(|root| collect_changed_files(root))
-            .unwrap_or_default();
-
-        let (ws2, from2, topic2, summary2, files2) = (ws.clone(), from.clone(), topic.clone(), summary.clone(), files.clone());
-        let db_ins = self.db.clone();
-        let id = tokio::task::spawn_blocking(move || {
-            db_ins.insert_event(&ws2, &from2, &topic2, &summary2, now, &files2)
-        })
-        .await
-        .unwrap()
-        .map_err(|e| Status::internal(e.to_string()))?;
-
-        // Auto-react to subscribers.
-        if !ws.is_empty() {
-            let lib = match &ws_root {
-                Some(root) => self.roles.with_workspace(root),
-                None => (*self.roles).clone(),
-            };
-            dispatch_event(
-                self.db.clone(), self.providers.clone(), lib.clone(),
-                ws.clone(), ws_root.clone(), from.clone(), topic.clone(), summary.clone(),
-            );
-            // Auto-orchestrate issue: if this is a blocker topic (e.g.
-            // tests.failing, security.finding), spawn PM to write fix-tasks
-            // for the upstream roles that own the broken thing.
-            if is_blocker_topic(&topic) {
-                spawn_auto_orchestrate_issue(
-                    self.db.clone(),
-                    self.providers.clone(),
-                    lib,
-                    ws.clone(),
-                    ws_root,
-                    from.clone(),
-                    topic.clone(),
-                    summary.clone(),
-                );
-            }
-        }
-
-        Ok(Response::new(PbEvent {
-            id,
-            workspace_id: ws,
-            from_role: from,
-            topic,
-            summary,
-            created_unix_ms: now,
-            files_changed: files,
-        }))
+        self.bus().announce(&r.workspace_id, &r.from_role, &r.topic, &r.summary).await
+            .map(Response::new)
+            .map_err(|e| Status::internal(e.to_string()))
     }
 
     async fn list_events(
@@ -3062,11 +2724,7 @@ impl Usta for UstaSvc {
         let event_log = events.iter()
             .map(|e| format!("@{} -> {}: {}", e.from_role, e.topic, e.summary))
             .collect::<Vec<_>>().join("\n");
-        let provider_name = if r.provider.is_empty() { "anthropic".into() } else { r.provider };
-        let model = if r.model.is_empty() { "claude-haiku-4-5-20251001".into() } else { r.model };
-        let provider = self.providers.get(&provider_name)
-            .ok_or_else(|| Status::not_found(format!("unknown provider '{provider_name}'")))?;
-        let pm = usta_pm::Pm::new(provider, model);
+        let pm = planner(&self.providers, &r.provider, &r.model, Job::Small).await?;
         let (summary, plan) = pm.orchestrate_issue(
             &team_yaml, &event_log, &r.from_role, &r.topic, &r.summary,
         ).await.map_err(|e| Status::internal(format!("pm orchestrate_issue: {e}")))?;
@@ -3122,17 +2780,13 @@ impl Usta for UstaSvc {
             .map(|e| format!("@{} -> {}: {}", e.from_role, e.topic, e.summary))
             .collect::<Vec<_>>().join("\n");
         // Provider + model
-        let provider_name = if r.provider.is_empty() { "anthropic".into() } else { r.provider };
-        let model = if r.model.is_empty() { "claude-haiku-4-5-20251001".into() } else { r.model };
-        let provider = self.providers.get(&provider_name)
-            .ok_or_else(|| Status::not_found(format!("unknown provider '{provider_name}'")))?;
+        let pm = planner(&self.providers, &r.provider, &r.model, Job::Small).await?;
         // Persist attachments into the workspace FIRST so the manifest can
         // cite real paths — the roles that pick this up need to open them.
         let mut atts = r.attachments.clone();
         attachments::persist(&ws.path, &mut atts);
         let feature_with_refs = format!("{}{}", r.feature_text, attachments::manifest(&atts));
         let parts = attachments::content_parts(&atts);
-        let pm = usta_pm::Pm::new(provider, model);
         let (summary, plan) = pm
             .orchestrate_feature_with(&team_yaml, &event_log, &feature_with_refs, parts)
             .await
@@ -3216,12 +2870,7 @@ impl Usta for UstaSvc {
             .collect::<Vec<_>>()
             .join("\n---\n");
         // Provider + model defaults
-        let provider_name = if r.provider.is_empty() { "anthropic".into() } else { r.provider };
-        let model = if r.model.is_empty() { "claude-haiku-4-5-20251001".into() } else { r.model };
-        let provider = self.providers
-            .get(&provider_name)
-            .ok_or_else(|| Status::not_found(format!("unknown provider '{provider_name}'")))?;
-        let pm = usta_pm::Pm::new(provider, model);
+        let pm = planner(&self.providers, &r.provider, &r.model, Job::Small).await?;
         let new_kickoff = pm.regenerate_kickoff(&role_yaml, &event_log, &recent_work)
             .await
             .map_err(|e| Status::internal(format!("pm regen: {e}")))?;
@@ -3334,6 +2983,7 @@ async fn main() -> anyhow::Result<()> {
     info!(socket = %socket_path.display(), "ustad listening");
 
     db.close_stale_terminals(now_ms()).context("close stale terminals")?;
+    if let Err(e) = db.prune_term_logs() { warn!(error = %e, "old terminal logs stay"); }
 
     let roles = RoleLibrary::load_defaults();
     info!(count = roles.len(), "roles loaded");
@@ -3352,7 +3002,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Auto-completion watcher: detects when a role's CLI agent went idle
     // after finishing work but forgot to call publish_event via MCP.
-    spawn_idle_watcher(svc.db.clone(), svc.roles.clone(), svc.providers.clone());
+    spawn_idle_watcher(svc.bus());
 
     // Agents must not outlive the daemon: nothing could show or stop them, and
     // they would go on spending tokens.
@@ -3404,6 +3054,31 @@ mod tests {
             allow_only_usta(json!({"enabledMcpjsonServers": ["usta", "db"]}), false),
             json!({"enabledMcpjsonServers": ["db"]})
         );
+    }
+
+    #[test]
+    fn each_cli_gets_its_brief() {
+        let f = "/a b/.usta/agents/qa.md";
+        let go = |c: &str, s: Session| with_brief(c, Cli::of(c).unwrap(), f, &s);
+        let keyless = "unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; ";
+        assert_eq!(go("claude --model opus", Session::New("1".into())),
+            format!("{keyless}claude --session-id 1 --append-system-prompt \"$(cat '{f}')\" --model opus"));
+        assert!(go("claude", Session::Resume("1".into())).contains("claude --resume 1 --append"));
+        assert_eq!(go("codex -m x", Session::None), format!("codex -c \"$(cat '{f}')\" -m x"));
+        assert_eq!(go("aider --yes-always", Session::None), format!("aider --read '{f}' --yes-always"));
+        assert_eq!(Cli::of("npm start"), None);
+    }
+
+    #[test]
+    fn the_brief_says_where_the_role_works() {
+        let role: RoleDef = serde_yaml::from_str(
+            "name: front end\nsystem_prompt: p\ndefault_model: m\nhandoff_topics: {publishes: [ui.ready]}",
+        ).unwrap();
+        let own = render_role_brief(&role, "/p", "/p/.usta/worktrees/front-end", &["backend".into()], false);
+        assert!(own.contains("working in /p/.usta/worktrees/front-end."));
+        assert!(own.contains("`usta/front-end`") && own.contains("@backend"));
+        assert!(!own.contains("Claude skills"));
+        assert!(!render_role_brief(&role, "/p", "/p", &[], true).contains("worktree"));
     }
 
     #[test]

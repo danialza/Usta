@@ -16,7 +16,7 @@
 //!   wait_for_event(topics, timeout_seconds?)   block until a matching event
 
 use usta_proto::v1::{
-    usta_client::UstaClient, ListEventsRequest, PublishEventRequest,
+    usta_client::UstaClient, Event, ListEventsRequest, PublishEventRequest,
 };
 use serde_json::{json, Value};
 use std::io::Write as _;
@@ -82,7 +82,7 @@ fn tool_defs() -> Value {
         {
             "name": "wait_for_event",
             "annotations": { "readOnlyHint": true, "openWorldHint": false },
-            "description": "Block until a team event matching one of the given topics arrives, or timeout. Use this to wait for upstream work (e.g. QA waits for tests.needed).",
+            "description": "Block until a team event matching one of the given topics arrives, or timeout. One from the last 10 minutes that you have not been given yet counts. Use this to wait for upstream work (e.g. QA waits for tests.needed).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -93,6 +93,21 @@ fn tool_defs() -> Value {
             }
         }
     ])
+}
+
+/// Events `wait_for_event` has handed to this agent. One process serves one
+/// agent, for as long as its session lasts.
+static TOLD: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
+
+/// An event that came just before the agent began to wait is what it waits for.
+const JUST_NOW_MS: i64 = 10 * 60_000;
+
+/// The oldest recent event (they come newest first) from a teammate that this
+/// agent has not been told of.
+fn next_event(events: &[Event], role: &str, told: &[i64], now_ms: i64) -> Option<usize> {
+    events.iter().rposition(|e| {
+        e.from_role != role && !told.contains(&e.id) && now_ms - e.created_unix_ms <= JUST_NOW_MS
+    })
 }
 
 async fn call_tool(name: &str, args: &Value) -> anyhow::Result<String> {
@@ -134,23 +149,23 @@ async fn call_tool(name: &str, args: &Value) -> anyhow::Result<String> {
                 .unwrap_or_default();
             if topics.is_empty() { return Ok("error: topics required".into()); }
             let timeout = args["timeout_seconds"].as_i64().unwrap_or(120).max(1);
-            // Baseline: highest current id, so we only return NEW events.
-            let base = client.list_events(ListEventsRequest {
-                workspace_id: ws.clone(), topics: topics.clone(), after_id: 0, limit: 1,
-            }).await?.into_inner();
-            let mut after = base.items.last().map(|e| e.id).unwrap_or(0);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout as u64);
             loop {
+                let r = client.list_events(ListEventsRequest {
+                    workspace_id: ws.clone(), topics: topics.clone(), after_id: 0, limit: 20,
+                }).await?.into_inner();
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
+                let next = {
+                    let mut told = TOLD.lock().unwrap();
+                    let i = next_event(&r.items, &role, &told, now);
+                    i.map(|i| { told.push(r.items[i].id); &r.items[i] })
+                };
+                if let Some(e) = next {
+                    return Ok(format!("event #{} @{} [{}]: {}", e.id, e.from_role, e.topic, e.summary));
+                }
                 if std::time::Instant::now() >= deadline {
                     return Ok("timeout: no matching event".into());
                 }
-                let r = client.list_events(ListEventsRequest {
-                    workspace_id: ws.clone(), topics: topics.clone(), after_id: after, limit: 10,
-                }).await?.into_inner();
-                if let Some(e) = r.items.first() {
-                    return Ok(format!("event #{} @{} [{}]: {}", e.id, e.from_role, e.topic, e.summary));
-                }
-                let _ = &mut after;
                 tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
             }
         }
@@ -219,4 +234,20 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waiting_finds_what_came_just_before() {
+        let ev = |id, role: &str, at| Event { id, from_role: role.into(), created_unix_ms: at, ..Default::default() };
+        let now = 10_000_000;
+        let events = [ev(5, "qa", now), ev(4, "backend", now - 1_000), ev(3, "backend", now - 60_000), ev(2, "backend", now - JUST_NOW_MS - 1)];
+        let next = |told: &[i64]| next_event(&events, "qa", told, now).map(|i| events[i].id);
+        assert_eq!(next(&[]), Some(3), "not the old one, and in order");
+        assert_eq!(next(&[3]), Some(4));
+        assert_eq!(next(&[3, 4]), None, "its own news is no news");
+    }
 }

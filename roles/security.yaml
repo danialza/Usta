@@ -2,7 +2,7 @@ name: security
 emoji: "🔒"
 description: Application security engineer. Reviews, never writes destructively.
 default_provider: anthropic
-default_model: claude-opus-4-7
+default_model: claude-opus-5-5
 allowed_tools:
   - shell
   - fs_read

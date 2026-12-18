@@ -10,8 +10,8 @@ struct NewProjectWizard: View {
 
     @State private var step: Step = .describe
     @State private var idea: String = ""
-    @State private var provider: String = "anthropic"
-    @State private var model: String = "claude-sonnet-4-6"
+    @State private var provider: String = ""
+    @State private var model: String = ""
     @State private var providers: [Usta_V1_ProviderInfo] = []
     @State private var proposal: Usta_V1_ProjectProposal? = nil
     @State private var showAddRole: Bool = false
@@ -36,7 +36,11 @@ struct NewProjectWizard: View {
         }
         .frame(minWidth: 640, minHeight: 520)
         .background(UstaTheme.panel)
-        .task { providers = await client.listProviders() }
+        .task {
+            providers = await client.listProviders()
+            provider = ModelCatalog.planner(among: providers)
+            model = ModelCatalog.defaultModel(provider)
+        }
     }
 
     private var header: some View {
@@ -96,8 +100,12 @@ struct NewProjectWizard: View {
                 .disabled(working || idea.trimmingCharacters(in: .whitespaces).isEmpty)
                 .buttonStyle(.borderedProminent)
             }
+            if working {
+                Text("Planning the team. This can take a minute or two.")
+                    .font(.caption).foregroundStyle(UstaTheme.dim)
+            }
             if let e = errorMsg {
-                Text(e).font(.caption).foregroundStyle(.red)
+                Text(e).font(.caption).foregroundStyle(.red).textSelection(.enabled)
             }
             Spacer()
         }
@@ -116,12 +124,12 @@ struct NewProjectWizard: View {
                     HStack {
                         Image(systemName: p.available ? "checkmark.circle.fill" : "circle.slash")
                             .foregroundStyle(p.available ? .green : .secondary)
-                        Text(p.name)
+                        Text(ModelCatalog.label(p.name))
                     }
                 }
             }
         } label: {
-            Label(provider, systemImage: "server.rack")
+            Label(ModelCatalog.label(provider), systemImage: "server.rack")
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -381,19 +389,10 @@ struct NewProjectWizard: View {
 
     /// Switch every proposed role to one provider + its default model.
     private func setAllProviders(_ p: String) {
-        let model: String = {
-            switch p {
-            case "anthropic": return "claude-sonnet-4-6"
-            case "openai":    return "gpt-4o"
-            case "gemini":    return "gemini-2.5-flash"
-            case "ollama":    return "qwen2.5-coder:7b"
-            default:          return ""
-            }
-        }()
+        let model = ModelCatalog.defaultModel(p)
         guard proposal != nil else { return }
         for i in proposal!.team.indices {
-            proposal!.team[i].recommendedProvider = p
-            proposal!.team[i].recommendedModel = model
+            proposal!.team[i].use(provider: p, model: model)
         }
     }
 
@@ -480,15 +479,6 @@ struct NewProjectWizard: View {
 
 struct ProposedRoleCard: View {
     @Binding var role: Usta_V1_ProposedRole
-    var providers: [String] = ["anthropic", "openai", "gemini", "ollama"]
-    var modelsByProvider: [String: [String]] = [
-        "anthropic": ["claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"],
-        "openai":    ["gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini", "o4-mini", "o3-mini"],
-        "gemini":    ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite",
-                      "gemini-1.5-flash-002", "gemini-2.5-pro", "gemini-1.5-pro-002"],
-        "ollama":    ["qwen2.5-coder:1.5b", "qwen2.5-coder:3b", "llama3.2:3b",
-                      "qwen2.5-coder:7b", "llama3.1:8b", "qwen3-coder"],
-    ]
     var onDelete: (() -> Void)? = nil
 
     var body: some View {
@@ -526,13 +516,9 @@ struct ProposedRoleCard: View {
 
     private var providerMenu: some View {
         Menu(role.recommendedProvider.isEmpty ? "provider" : role.recommendedProvider) {
-            ForEach(providers, id: \.self) { p in
+            ForEach(ModelCatalog.roleProviders, id: \.self) { p in
                 Button(p) {
-                    role.recommendedProvider = p
-                    let models = modelsByProvider[p] ?? []
-                    if !models.contains(role.recommendedModel), let first = models.first {
-                        role.recommendedModel = first
-                    }
+                    if p != role.recommendedProvider { role.use(provider: p, model: ModelCatalog.defaultModel(p)) }
                 }
             }
         }
@@ -542,10 +528,10 @@ struct ProposedRoleCard: View {
     }
 
     private var modelMenu: some View {
-        let models = modelsByProvider[role.recommendedProvider] ?? [role.recommendedModel]
+        let models = ModelCatalog.models[role.recommendedProvider] ?? [role.recommendedModel]
         return Menu(role.recommendedModel.isEmpty ? "model" : role.recommendedModel) {
             ForEach(models, id: \.self) { m in
-                Button(m) { role.recommendedModel = m }
+                Button(m) { role.use(provider: role.recommendedProvider, model: m) }
             }
         }
         .menuStyle(.borderlessButton)

@@ -769,6 +769,12 @@ struct AssistantPane: View {
         }
     }
 
+    private static func pluginInstalled(_ marketplace: String) -> Bool {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".claude/plugins/cache/\(marketplace)")
+        return FileManager.default.fileExists(atPath: dir.path)
+    }
+
     /// Inject `/caveman:caveman` + `/memsearch:memory-recall` (or other
     /// slash skills) into the freshly launched claude pty so every role
     /// boots into terse + memory-aware mode.
@@ -778,12 +784,14 @@ struct AssistantPane: View {
         // don't have them — injecting would just error in their prompt. Only
         // run the prelude when this pane is launching the claude CLI.
         guard cliCommand.trimmingCharacters(in: .whitespaces).hasPrefix("claude") else { return }
+        // Both are plugins the user may not have: typing an unknown command
+        // only leaves an error in the pane.
+        let preludes = [("caveman", "/caveman:caveman"), ("memsearch-plugins", "/memsearch:memory-recall")]
+            .filter { Self.pluginInstalled($0.0) }
+            .map { $0.1 }
+        if preludes.isEmpty { return }
         // Wait for claude to finish welcome banner + reach prompt
         try? await Task.sleep(nanoseconds: 5_000_000_000)
-        let preludes: [String] = [
-            "/caveman:caveman",
-            "/memsearch:memory-recall",
-        ]
         for cmd in preludes {
             if let data = (cmd + "\n").data(using: .utf8) {
                 await session.sendInput(data)
@@ -1308,8 +1316,18 @@ struct AssistantPane: View {
                 bus.working.remove(role.name)
                 return
             }
+            // Gemini takes no brief at launch, so it gets to read its own.
+            // The daemon wrote it there (`with_brief`).
+            var typed = text
+            if currentCliName == "gemini" {
+                let file = String(role.name.unicodeScalars.map {
+                    $0.isASCII && ($0.properties.isAlphabetic || $0.properties.numericType != nil || $0 == "-" || $0 == "_")
+                        ? Character($0) : "-"
+                })
+                typed = "First read .usta/agents/\(file).md: it says who you are on this team. Then: " + text
+            }
             // Type text + Enter.
-            if let data = (text + "\n").data(using: .utf8) {
+            if let data = (typed + "\n").data(using: .utf8) {
                 await s.sendInput(data)
             }
         } else {
@@ -1419,12 +1437,12 @@ struct AssistantPane: View {
                     HStack {
                         Image(systemName: p.available ? "checkmark.circle.fill" : "circle.slash")
                             .foregroundStyle(p.available ? .green : .secondary)
-                        Text(p.name)
+                        Text(ModelCatalog.label(p.name))
                     }
                 }
             }
         } label: {
-            Label(selectedProvider.isEmpty ? "provider" : selectedProvider, systemImage: "server.rack")
+            Label(selectedProvider.isEmpty ? "provider" : ModelCatalog.label(selectedProvider), systemImage: "server.rack")
         }
         .menuStyle(.borderlessButton)
         .fixedSize()

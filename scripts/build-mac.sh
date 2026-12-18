@@ -6,6 +6,8 @@
 # only). Notarising is done by scripts/release.sh.
 set -euo pipefail
 
+[ $# -eq 0 ] || { sed -n '2,6s/^# //p' "$0"; exit 0; }
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP="$ROOT/dist/Usta.app"
 PACKAGING="$ROOT/apps/mac/Packaging"
@@ -33,7 +35,7 @@ SWIFT_OUT="$(swift build "${SWIFT_ARGS[@]}" --show-bin-path)"
 
 echo "==> Assembling $APP"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/roles"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/roles" "$APP/Contents/Resources/templates"
 
 cp "$SWIFT_OUT/UstaMac" "$APP/Contents/MacOS/Usta"
 for bin in ustad ustacli usta-mcp; do
@@ -47,6 +49,8 @@ done
 cp -R "$SWIFT_OUT/UstaMac_UstaMac.bundle" "$APP/Contents/Resources/"
 # The role library, so first launch has the 5 builtins.
 cp "$ROOT/roles/"*.yaml "$APP/Contents/Resources/roles/"
+# The ready-made teams. AppResources.teamFiles() looks for them here.
+cp "$ROOT/templates/"*.ustateam.yaml "$APP/Contents/Resources/templates/"
 cp "$ROOT/brand/Usta.icns" "$APP/Contents/Resources/Usta.icns"
 
 cp "$PACKAGING/Info.plist" "$APP/Contents/Info.plist"

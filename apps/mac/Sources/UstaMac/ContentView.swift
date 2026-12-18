@@ -8,6 +8,7 @@ struct ContentView: View {
     @State private var selection: Usta_V1_Workspace?
     @State private var showNewProject = false
     @State private var showSettings = false
+    @State private var showTeams = false
     @State private var sidebarVisibility: NavigationSplitViewVisibility = .all
     @StateObject private var updates = UpdateChecker()
 
@@ -19,6 +20,7 @@ struct ContentView: View {
                     WelcomeView(
                         onOpen: { Task { await openFolder() } },
                         onNew: { showNewProject = true },
+                        onTeams: { showTeams = true },
                         onSettings: { showSettings = true },
                         onDemo: { Task { if let ws = await DemoRunner.run(client: client) { selection = ws } } }
                     )
@@ -40,6 +42,9 @@ struct ContentView: View {
         .sheet(isPresented: $showNewProject) {
             NewProjectWizard(onOpened: { ws in selection = ws })
                 .environmentObject(client)
+        }
+        .sheet(isPresented: $showTeams) {
+            ReadyTeamsSheet(pickTitle: "Choose Folder…") { team in Task { await openFolder(with: team) } }
         }
         .sheet(isPresented: $showSettings) {
             SettingsView()
@@ -166,7 +171,8 @@ struct ContentView: View {
         }
     }
 
-    private func openFolder() async {
+    /// Open a folder, and with a team picked first, offer it that team.
+    private func openFolder(with team: ReadyTeam? = nil) async {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -174,7 +180,11 @@ struct ContentView: View {
         panel.allowsMultipleSelection = false
         panel.prompt = "Open Project"
         if panel.runModal() == .OK, let url = panel.url {
-            await client.openWorkspace(path: url.path)
+            let ws = await client.openWorkspace(path: url.path)
+            if let ws, let team {
+                ProjectState.of(ws.id).bus.offeredTeam = team.yaml
+                selection = ws
+            }
         }
     }
 }
@@ -245,6 +255,7 @@ struct WorkspaceRow: View {
 struct WelcomeView: View {
     var onOpen: () -> Void
     var onNew: () -> Void = {}
+    var onTeams: () -> Void = {}
     var onSettings: () -> Void = {}
     var onDemo: () -> Void = {}
 
@@ -288,8 +299,14 @@ struct WelcomeView: View {
                         desc: "Describe what you want to build. PM agent picks a stack, scaffolds the project, and spawns the assistant team.",
                         action: onNew
                     )
+                    welcomeCard(
+                        icon: "person.3.fill",
+                        title: "Use a Ready-made Team",
+                        desc: "Web app or API service: pick a team, pick a folder, start. Nothing to plan first.",
+                        action: onTeams
+                    )
                 }
-                .frame(maxWidth: 720)
+                .frame(maxWidth: 900)
                 .padding(.top, 8)
                 Button(action: onDemo) {
                     Label("Watch the demo — no API key needed", systemImage: "play.circle.fill")
@@ -311,9 +328,11 @@ struct WelcomeView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Image(systemName: icon).font(.system(size: 28))
                     .foregroundStyle(.tint)
+                    .frame(height: 34)
                 Text(title).font(.system(size: 16, weight: .semibold))
                 Text(desc).font(.system(size: 12)).foregroundStyle(UstaTheme.dim)
                     .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
             .padding(20)
@@ -355,6 +374,7 @@ struct WorkspaceDetailView: View {
     // Team templates: export / import
     @State private var importConfirmYaml: String? = nil
     @State private var templateStatus: String? = nil
+    @State private var showTeams = false
     // Cost dashboard
     @State private var showCosts = false
     // Session replay
@@ -422,6 +442,7 @@ struct WorkspaceDetailView: View {
         // Run/Open buttons focus a single pane full-screen — no auto-send.
         .onReceive(bus.notes.publisher(for: .ustaReviewCommands)) { _ in showReview = true }
         .onReceive(bus.notes.publisher(for: .ustaRolesChanged)) { _ in Task { await reloadRoles() } }
+        .onChange(of: bus.offeredTeam) { _, team in if team != nil { Task { await reloadRoles() } } }
         .onReceive(bus.notes.publisher(for: .ustaFocusRole)) { note in
             guard let name = note.object as? String,
                   let r = roles.first(where: { $0.name == name }) else { return }
@@ -489,6 +510,9 @@ struct WorkspaceDetailView: View {
         } message: {
             Text(templateStatus ?? "")
         }
+        .sheet(isPresented: $showTeams) {
+            ReadyTeamsSheet(pickTitle: "Use") { offerTeam($0.yaml) }
+        }
         .sheet(isPresented: $showCosts) {
             CostDashboard(workspaceID: ws.id)
                 .environmentObject(client)
@@ -538,6 +562,10 @@ struct WorkspaceDetailView: View {
         await bus.loadReview(workspaceID: ws.id, client: client)
         roles = fresh
         bus.updateRoles(fresh)
+        if let team = bus.offeredTeam {
+            bus.offeredTeam = nil
+            offerTeam(team)
+        }
     }
 
     // MARK: Workshop grill
@@ -1080,8 +1108,13 @@ struct WorkspaceDetailView: View {
         panel.canChooseDirectories = false
         if panel.runModal() == .OK, let url = panel.url,
            let yaml = try? String(contentsOf: url, encoding: .utf8) {
-            importConfirmYaml = yaml
+            offerTeam(yaml)
         }
+    }
+
+    /// Into a project without a team at once; over a team only after asking.
+    private func offerTeam(_ yaml: String) {
+        if !roles.contains(where: { $0.scope == "workspace" }) { importTeam(yaml: yaml, replace: false) } else { importConfirmYaml = yaml }
     }
 
     private func importTeam(yaml: String, replace: Bool) {
@@ -1129,6 +1162,7 @@ struct WorkspaceDetailView: View {
                     Divider()
                     Button("Export Team…") { exportTeamToFile() }
                     Button("Import Team…") { pickTeamFile() }
+                    Button("Ready-made Teams…") { showTeams = true }
                     Divider()
                     Toggle("Cross-review (other vendor)", isOn: crossReviewBinding)
                         .help("When a role publishes *.ready, a different-vendor role (Claude ↔ Codex) gets a review prompt in its pane. You still hit Send.")
@@ -1176,6 +1210,7 @@ struct WorkspaceDetailView: View {
                 Menu {
                     Button("Export Team…") { exportTeamToFile() }
                     Button("Import Team…") { pickTeamFile() }
+                    Button("Ready-made Teams…") { showTeams = true }
                 } label: {
                     Image(systemName: "square.and.arrow.up.on.square")
                         .font(.caption.weight(.medium))
@@ -1273,7 +1308,7 @@ struct WorkspaceDetailView: View {
     private var applyTeamSheet: some View {
         VStack(spacing: 16) {
             Text("Apply Team").font(.title2.bold())
-            Text("Usta will analyze \(ws.name) and write a custom team to .usta/roles/.")
+            Text("Usta will read \(ws.name) and write a team for it to .usta/roles/. It plans with your Claude plan or an API key, and takes a minute or two.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(UstaTheme.dim)
             if let r = applyResult {
@@ -1354,7 +1389,7 @@ struct WorkspaceDetailView: View {
         var upstream: [String: Set<String>] = [:]
         for r in all {
             var deps: Set<String> = []
-            for t in r.handoffSubscribes {
+            for t in r.waitsFor {
                 if let pubs = producers[t] {
                     for p in pubs where p != r.name { deps.insert(p) }
                 }

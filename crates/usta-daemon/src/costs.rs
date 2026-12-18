@@ -1,22 +1,19 @@
-//! Per-role token/cost accounting, reconstructed from the CLIs' own local
-//! session logs. No network calls — this reads what claude/codex already
-//! write to disk:
+//! Tokens and cost per role, read from the logs the CLIs keep on this Mac.
+//! Nothing goes over the network.
 //!
-//!   claude:  ~/.claude/projects/<escaped-cwd>/<session>.jsonl
-//!            one line per message; assistant lines carry message.usage
+//!   claude:  ~/.claude/projects/<escaped-cwd>/<session>.jsonl, and
+//!            <session>/subagents/*.jsonl for the agents it started
 //!   codex:   ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl
-//!            token_count events carry info.total_token_usage; cwd in meta
 //!
-//! Attribution:
-//!   - worktree cwd (.usta/worktrees/<role>) → that role, exactly
-//!   - shared workspace cwd → nearest role terminal launch (from our DB)
-//!     whose open window contains the session start; else "(shared)"
+//! Whose session it is: the terminal that started it (we choose the session
+//! id), else the role whose own copy it ran in, else the role whose terminal
+//! was open at the time, else "(shared)".
 //!
-//! Prices are estimates (USD per MTok) — good enough to show where the
-//! money goes, not an invoice.
+//! Cost is what the API would charge: an estimate, and on a plan not a bill.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use usta_providers::models::{self, Price};
 
 #[derive(Debug, Default, Clone)]
 pub struct RoleUsage {
@@ -29,28 +26,32 @@ pub struct RoleUsage {
     pub sessions: i32,
 }
 
-/// A role-tagged terminal window used for shared-dir attribution.
+/// A role's terminal, to tell whose session a log is.
+#[derive(Default)]
 pub struct TermWindow {
     pub role: String,
+    pub cwd: String,
+    pub session_id: String,
     pub created_ms: i64,
     pub closed_ms: Option<i64>,
 }
 
-/// $/MTok: (input, output, cache_read, cache_write). Estimate table.
-fn claude_price(model: &str) -> (f64, f64, f64, f64) {
-    let m = model.to_lowercase();
-    if m.contains("opus") {
-        (15.0, 75.0, 1.5, 18.75)
-    } else if m.contains("haiku") {
-        (1.0, 5.0, 0.1, 1.25)
-    } else {
-        // sonnet + default
-        (3.0, 15.0, 0.3, 3.75)
-    }
+/// The log of one Claude Code session started in `cwd`. It may not exist.
+pub fn claude_session_file(cwd: &str, session_id: &str) -> Option<PathBuf> {
+    if session_id.is_empty() { return None; }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    Some(claude_project_dir(&home, Path::new(cwd)).join(format!("{session_id}.jsonl")))
 }
 
-/// Codex/OpenAI estimate (gpt-5-class): $/MTok (input, output, cached input).
-const CODEX_PRICE: (f64, f64, f64) = (1.25, 10.0, 0.125);
+/// Where Claude Code keeps the sessions started in `cwd`. It goes by the real
+/// path, so links in it are followed first.
+fn claude_project_dir(home: &Path, cwd: &Path) -> PathBuf {
+    home.join(".claude/projects").join(escape_cwd(&real(cwd).to_string_lossy()))
+}
+
+fn real(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+}
 
 /// Claude Code's project-dir escaping: every char outside [A-Za-z0-9-]
 /// becomes '-'. "/a/b c" → "-a-b-c".
@@ -60,7 +61,7 @@ fn escape_cwd(p: &str) -> String {
         .collect()
 }
 
-fn parse_iso_ms(ts: &str) -> Option<i64> {
+pub fn parse_iso_ms(ts: &str) -> Option<i64> {
     // "2026-06-12T13:21:51.123Z" → epoch ms. Cheap manual parse (UTC only).
     let b = ts.as_bytes();
     if b.len() < 19 { return None; }
@@ -78,7 +79,7 @@ fn parse_iso_ms(ts: &str) -> Option<i64> {
     Some(((days * 24 + h) * 60 + mi) * 60_000 + s * 1000)
 }
 
-/// Which role does a session starting at `start_ms` belong to?
+/// Whose terminal was open when a session started at `start_ms`?
 fn attribute(start_ms: i64, terms: &[TermWindow]) -> Option<String> {
     terms
         .iter()
@@ -94,7 +95,7 @@ fn attribute(start_ms: i64, terms: &[TermWindow]) -> Option<String> {
 fn add(map: &mut HashMap<String, RoleUsage>, role: String, u: RoleUsage) {
     let e = map.entry(role).or_insert_with(|| RoleUsage { vendor: u.vendor, ..Default::default() });
     // A role that ran multiple CLIs shows "mixed", not whichever came last.
-    if e.sessions > 0 && e.vendor != u.vendor { e.vendor = "mixed"; }
+    if e.vendor != u.vendor { e.vendor = "mixed"; }
     e.input += u.input;
     e.output += u.output;
     e.cache_read += u.cache_read;
@@ -103,158 +104,301 @@ fn add(map: &mut HashMap<String, RoleUsage>, role: String, u: RoleUsage) {
     e.sessions += u.sessions;
 }
 
-/// Sum one claude session file. Returns (usage, first_ts_ms).
-fn scan_claude_session(path: &Path) -> Option<(RoleUsage, i64)> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let mut u = RoleUsage { vendor: "claude", sessions: 1, ..Default::default() };
-    let mut first_ts: Option<i64> = None;
-    for line in text.lines() {
-        let v: serde_json::Value = match serde_json::from_str(line) { Ok(v) => v, Err(_) => continue };
-        if first_ts.is_none() {
-            if let Some(ts) = v["timestamp"].as_str().and_then(parse_iso_ms) {
-                first_ts = Some(ts);
-            }
-        }
-        let usage = &v["message"]["usage"];
-        if usage.is_object() {
-            let model = v["message"]["model"].as_str().unwrap_or("");
-            let (pi, po, pcr, pcw) = claude_price(model);
-            let inp = usage["input_tokens"].as_i64().unwrap_or(0);
-            let out = usage["output_tokens"].as_i64().unwrap_or(0);
-            let cr = usage["cache_read_input_tokens"].as_i64().unwrap_or(0);
-            let cw = usage["cache_creation_input_tokens"].as_i64().unwrap_or(0);
-            u.input += inp;
-            u.output += out;
-            u.cache_read += cr;
-            u.cache_write += cw;
-            u.cost_usd += (inp as f64 * pi + out as f64 * po + cr as f64 * pcr + cw as f64 * pcw) / 1e6;
-        }
-    }
-    if u.input + u.output + u.cache_read + u.cache_write == 0 { return None; }
-    Some((u, first_ts.unwrap_or(0)))
+fn read(path: &Path) -> String {
+    std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
 }
 
-/// Sum one codex rollout file IF its cwd matches. Returns usage.
-/// Codex logs cumulative `total_token_usage` — take the LAST occurrence.
-fn scan_codex_session(path: &Path, ws_path: &str, wt_prefix: &str) -> Option<(RoleUsage, Option<String>)> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let mut cwd: Option<String> = None;
-    let mut last: Option<serde_json::Value> = None;
-    for line in text.lines() {
-        // cwd appears once in session meta; token_count events repeat.
-        if cwd.is_none() && line.contains("\"cwd\"") {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-                for probe in [&v["payload"]["cwd"], &v["cwd"], &v["payload"]["turn_context"]["cwd"]] {
-                    if let Some(c) = probe.as_str() { cwd = Some(c.to_string()); break; }
-                }
-            }
-        }
-        if line.contains("total_token_usage") {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-                last = Some(v);
-            }
-        }
-    }
-    let cwd = cwd?;
-    // Only sessions run inside this workspace (shared dir or a role worktree).
-    let role: Option<String> = if cwd == ws_path {
-        None
-    } else if let Some(rest) = cwd.strip_prefix(wt_prefix) {
-        Some(rest.trim_matches('/').split('/').next().unwrap_or("").to_string())
-    } else {
-        return None;
-    };
-    let v = last?;
-    let tu = &v["payload"]["info"]["total_token_usage"];
-    let tu = if tu.is_object() { tu } else { &v["payload"]["total_token_usage"] };
-    if !tu.is_object() { return None; }
-    let inp = tu["input_tokens"].as_i64().unwrap_or(0);
-    let out = tu["output_tokens"].as_i64().unwrap_or(0);
-    let cached = tu["cached_input_tokens"].as_i64().unwrap_or(0);
-    let (pi, po, pc) = CODEX_PRICE;
-    let fresh = (inp - cached).max(0);
-    let u = RoleUsage {
-        vendor: "codex",
-        input: inp,
-        output: out,
-        cache_read: cached,
-        cache_write: 0,
-        cost_usd: (fresh as f64 * pi + out as f64 * po + cached as f64 * pc) / 1e6,
-        sessions: 1,
-    };
-    Some((u, role))
+fn jsonl_in(dir: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    rd.filter_map(|e| e.ok()).map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .collect()
 }
 
-/// Build the whole per-role cost map for a workspace.
-pub fn compute(ws_path: &str, terms: &[TermWindow]) -> HashMap<String, RoleUsage> {
-    let mut out: HashMap<String, RoleUsage> = HashMap::new();
-    let home = match std::env::var("HOME") { Ok(h) => h, Err(_) => return out };
+/// One answer of Claude, from its `message` object.
+fn claude_usage(message: &serde_json::Value) -> RoleUsage {
+    let usage = &message["usage"];
+    let n = |v: &serde_json::Value| v.as_i64().unwrap_or(0);
+    let input = n(&usage["input_tokens"]);
+    let output = n(&usage["output_tokens"]);
+    let cache_read = n(&usage["cache_read_input_tokens"]);
+    let cache_write = n(&usage["cache_creation_input_tokens"]);
+    // Kept for an hour costs twice the input price, for five minutes 1.25×.
+    let hour = n(&usage["cache_creation"]["ephemeral_1h_input_tokens"]).min(cache_write);
+    let Price { input: pi, cached: pc, output: po } =
+        models::price(message["model"].as_str().unwrap_or(""), input + cache_read + cache_write);
+    let tokens = input as f64 * pi + output as f64 * po + cache_read as f64 * pc
+        + (cache_write - hour) as f64 * pi * 1.25 + hour as f64 * pi * 2.0;
+    let fast = if usage["speed"] == "fast" { 2.0 } else { 1.0 };
+    let searches = n(&usage["server_tool_use"]["web_search_requests"]) as f64 * 0.01;
+    RoleUsage {
+        vendor: "claude", input, output, cache_read, cache_write,
+        cost_usd: tokens * fast / 1e6 + searches,
+        sessions: 0,
+    }
+}
 
-    // ---- claude: shared workspace dir + each role worktree dir ----
-    let projects = PathBuf::from(&home).join(".claude/projects");
-    let mut claude_dirs: Vec<(PathBuf, Option<String>)> =
-        vec![(projects.join(escape_cwd(ws_path)), None)];
-    let wt_root = PathBuf::from(ws_path).join(".usta/worktrees");
-    if let Ok(rd) = std::fs::read_dir(&wt_root) {
-        for e in rd.filter_map(|e| e.ok()) {
-            let role = e.file_name().to_string_lossy().into_owned();
-            let dir = projects.join(escape_cwd(&e.path().to_string_lossy()));
-            claude_dirs.push((dir, Some(role)));
+/// The answers in one Claude log, by message id, and when it began. An answer
+/// takes a line per block, each repeating the usage so far: the last is whole.
+fn claude_messages(path: &Path) -> (Vec<(String, RoleUsage)>, i64) {
+    let mut started = None;
+    let mut order: Vec<(String, RoleUsage)> = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for (i, line) in read(path).lines().enumerate() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if started.is_none() { started = v["timestamp"].as_str().and_then(parse_iso_ms); }
+        let m = &v["message"];
+        if !m["usage"].is_object() { continue; }
+        let id = m["id"].as_str().map(String::from).unwrap_or_else(|| format!("{}:{i}", path.display()));
+        match at.get(&id) {
+            Some(&k) => order[k].1 = claude_usage(m),
+            None => {
+                at.insert(id.clone(), order.len());
+                order.push((id, claude_usage(m)));
+            }
         }
     }
-    for (dir, fixed_role) in claude_dirs {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for e in rd.filter_map(|e| e.ok()) {
-            let p = e.path();
-            if p.extension().map(|x| x != "jsonl").unwrap_or(true) { continue; }
-            let Some((u, first_ts)) = scan_claude_session(&p) else { continue };
-            let role = fixed_role.clone()
-                .or_else(|| attribute(first_ts, terms))
+    (order, started.unwrap_or(0))
+}
+
+fn claude(home: &Path, ws: &Path, terms: &[TermWindow], out: &mut HashMap<String, RoleUsage>) {
+    let by_session: HashMap<&str, &str> = terms.iter()
+        .filter(|t| !t.session_id.is_empty())
+        .map(|t| (t.session_id.as_str(), t.role.as_str()))
+        .collect();
+    // The project itself, then the roles' own copies: those still there, and
+    // those only our terminals remember.
+    let ws_dir = claude_project_dir(home, ws);
+    let mut dirs: HashMap<PathBuf, Option<String>> = HashMap::new();
+    for t in terms.iter().filter(|t| !t.cwd.is_empty()) {
+        dirs.insert(claude_project_dir(home, Path::new(&t.cwd)), Some(t.role.clone()));
+    }
+    for e in std::fs::read_dir(ws.join(".usta/worktrees")).into_iter().flatten().flatten() {
+        dirs.insert(claude_project_dir(home, &e.path()), Some(e.file_name().to_string_lossy().into_owned()));
+    }
+    dirs.insert(ws_dir, None);
+
+    let mut logs = Vec::new();
+    for (dir, owner) in &dirs {
+        for path in jsonl_in(dir) {
+            let session = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let (mut messages, started) = claude_messages(&path);
+            for sub in jsonl_in(&dir.join(&session).join("subagents")) {
+                messages.extend(claude_messages(&sub).0);
+            }
+            let role = by_session.get(session.as_str()).map(|r| r.to_string())
+                .or_else(|| owner.clone())
+                .or_else(|| attribute(started, terms))
                 .unwrap_or_else(|| "(shared)".into());
-            add(&mut out, role, u);
+            let changed = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            logs.push((started, changed, role, messages));
         }
     }
+    // A resumed session may begin with a copy of the one it goes on from: an
+    // answer counts once, for the session that had it first.
+    logs.sort_by_key(|l| (l.0, l.1));
+    let mut seen = std::collections::HashSet::new();
+    for (_, _, role, messages) in logs {
+        let mut sum = RoleUsage { vendor: "claude", ..Default::default() };
+        for (id, u) in messages {
+            if !seen.insert(id) { continue; }
+            sum.input += u.input;
+            sum.output += u.output;
+            sum.cache_read += u.cache_read;
+            sum.cache_write += u.cache_write;
+            sum.cost_usd += u.cost_usd;
+        }
+        if sum.input + sum.output + sum.cache_read + sum.cache_write == 0 { continue; }
+        sum.sessions = 1;
+        add(out, role, sum);
+    }
+}
 
-    // ---- codex: walk ~/.codex/sessions (bounded), match by cwd ----
-    let wt_prefix = format!("{ws_path}/.usta/worktrees");
-    let sessions = PathBuf::from(&home).join(".codex/sessions");
-    let mut stack = vec![sessions];
-    let mut visited = 0usize;
-    while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.filter_map(|e| e.ok()) {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.extension().map(|x| x == "jsonl").unwrap_or(false) {
-                visited += 1;
-                if visited > 3000 { return out; } // hard cap: pathological dirs
-                // Cheap pre-filter: skip files that never mention the ws path.
-                if let Ok(txt) = std::fs::read_to_string(&p) {
-                    if !txt.contains(ws_path) { continue; }
-                }
-                if let Some((u, role)) = scan_codex_session(&p, ws_path, &wt_prefix) {
-                    // Shared-dir codex sessions: attribute via terminal windows
-                    // is unreliable (codex logs no first-ts uniformly) → use
-                    // file mtime as the session-start proxy.
-                    let role = role.or_else(|| {
-                        let mt = std::fs::metadata(&p).ok()
-                            .and_then(|m| m.modified().ok())
-                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map(|d| d.as_millis() as i64)?;
-                        attribute(mt, terms)
-                    }).unwrap_or_else(|| "(shared)".into());
-                    add(&mut out, role, u);
-                }
-            }
+/// Where a Codex session ran and when it began, from the top of its log.
+fn codex_start(path: &Path) -> Option<(String, i64)> {
+    use std::io::BufRead;
+    let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    for line in file.split(b'\n').take(10).flatten() {
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&line) else { continue };
+        let cwd = [&v["payload"]["cwd"], &v["cwd"]].into_iter().find_map(|c| c.as_str());
+        if let Some(cwd) = cwd {
+            return Some((cwd.into(), v["timestamp"].as_str().and_then(parse_iso_ms).unwrap_or(0)));
         }
     }
+    None
+}
+
+/// Sum one Codex log. Its counts are running totals, so each step up is priced
+/// by the model in use at the time.
+fn codex_usage(text: &str) -> RoleUsage {
+    let mut u = RoleUsage { vendor: "codex", sessions: 1, ..Default::default() };
+    let mut model = String::new();
+    let mut before = (0, 0, 0);
+    for line in text.lines() {
+        let is_context = line.contains("\"turn_context\"");
+        if !is_context && !line.contains("total_token_usage") { continue; }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if is_context {
+            if let Some(m) = v["payload"]["model"].as_str() { model = m.into(); }
+            continue;
+        }
+        let p = &v["payload"];
+        let total = if p["info"]["total_token_usage"].is_object() { &p["info"]["total_token_usage"] } else { &p["total_token_usage"] };
+        if !total.is_object() { continue; }
+        let n = |k: &str| total[k].as_i64().unwrap_or(0);
+        let now = (n("input_tokens"), n("cached_input_tokens"), n("output_tokens"));
+        // Lower than before: it started counting again.
+        if now.0 < before.0 || now.2 < before.2 { before = (0, 0, 0); }
+        let (all, cached, output) = (now.0 - before.0, (now.1 - before.1).max(0), now.2 - before.2);
+        let input = (all - cached).max(0);
+        let price = models::price(if model.is_empty() { "gpt" } else { &model }, all);
+        u.input += input;
+        u.cache_read += cached;
+        u.output += output;
+        u.cost_usd += (input as f64 * price.input + cached as f64 * price.cached + output as f64 * price.output) / 1e6;
+        before = now;
+    }
+    u
+}
+
+fn codex(home: &Path, ws: &Path, terms: &[TermWindow], out: &mut HashMap<String, RoleUsage>) {
+    let ws = real(ws);
+    let copies = ws.join(".usta/worktrees");
+    let mut todo = vec![home.join(".codex/sessions")];
+    let mut looked_at = 0;
+    while let Some(dir) = todo.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+        // Folders are dates: the newest is taken first, so the cap below
+        // leaves out the oldest.
+        entries.sort();
+        for p in entries {
+            if p.is_dir() { todo.push(p); continue; }
+            if !p.extension().is_some_and(|x| x == "jsonl") { continue; }
+            looked_at += 1;
+            if looked_at > 10_000 { return; }
+            let Some((cwd, started)) = codex_start(&p) else { continue };
+            let cwd = real(Path::new(&cwd));
+            let own = cwd.strip_prefix(&copies).ok()
+                .and_then(|rest| rest.components().next())
+                .map(|c| c.as_os_str().to_string_lossy().into_owned());
+            if own.is_none() && cwd != ws { continue; }
+            let u = codex_usage(&read(&p));
+            if u.input + u.output + u.cache_read == 0 { continue; }
+            add(out, own.or_else(|| attribute(started, terms)).unwrap_or_else(|| "(shared)".into()), u);
+        }
+    }
+}
+
+/// Usage of everything that ran in this workspace, by role.
+pub fn compute(home: &Path, ws_path: &str, terms: &[TermWindow]) -> HashMap<String, RoleUsage> {
+    let mut out = HashMap::new();
+    claude(home, Path::new(ws_path), terms, &mut out);
+    codex(home, Path::new(ws_path), terms, &mut out);
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn term(role: &str, created_ms: i64, closed_ms: Option<i64>) -> TermWindow {
+        TermWindow { role: role.into(), created_ms, closed_ms, ..Default::default() }
+    }
+
+    /// A home folder and a project in it.
+    fn home(name: &str) -> (PathBuf, PathBuf) {
+        let h = std::env::temp_dir().join(format!("usta-costs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&h);
+        std::fs::create_dir_all(h.join("project/.usta/worktrees/qa")).unwrap();
+        let h = h.canonicalize().unwrap();
+        (h.clone(), h.join("project"))
+    }
+
+    fn write(path: PathBuf, lines: &[String]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, lines.join("\n")).unwrap();
+    }
+
+    fn line(id: &str, out: i64) -> String {
+        serde_json::json!({
+            "timestamp": "2026-12-01T10:00:00Z",
+            "message": { "id": id, "model": "claude-opus-5-5", "usage": { "input_tokens": 10, "output_tokens": out } },
+        }).to_string()
+    }
+
+    #[test]
+    fn an_answer_counts_once_with_its_last_numbers() {
+        let (h, ws) = home("once");
+        let dir = claude_project_dir(&h, &ws);
+        write(dir.join("a.jsonl"), &[line("m1", 6), line("m1", 215), line("m2", 5), "broken".into()]);
+        // The same session, gone on from in a new file.
+        write(dir.join("b.jsonl"), &[line("m1", 215), line("m2", 5)]);
+        // And an agent it started.
+        write(dir.join("a/subagents/agent-1.jsonl"), &[line("m3", 80)]);
+        let all = compute(&h, ws.to_str().unwrap(), &[]);
+        let u = &all["(shared)"];
+        assert_eq!((u.input, u.output, u.sessions), (30, 300, 1));
+        assert!((u.cost_usd - (30.0 * 4.0 + 300.0 * 20.0) / 1e6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_session_goes_to_the_role_that_started_it() {
+        let (h, ws) = home("who");
+        write(claude_project_dir(&h, &ws).join("s1.jsonl"), &[line("m1", 1)]);
+        write(claude_project_dir(&h, &ws.join(".usta/worktrees/qa")).join("s2.jsonl"), &[line("m2", 2)]);
+        write(claude_project_dir(&h, &ws.join(".usta/worktrees/gone")).join("s3.jsonl"), &[line("m3", 3)]);
+        let at = parse_iso_ms("2026-12-01T10:00:00Z").unwrap();
+        let cwd = ws.to_string_lossy().into_owned();
+        let terms = [
+            TermWindow { session_id: "s1".into(), cwd: cwd.clone(), ..term("backend", at - 900_000, None) },
+            // Opened closer to the session, but it isn't this one's.
+            TermWindow { cwd: cwd.clone(), ..term("frontend", at, None) },
+            TermWindow { cwd: format!("{cwd}/.usta/worktrees/gone"), ..term("docs", 1, Some(2)) },
+        ];
+        let all = compute(&h, &cwd, &terms);
+        assert_eq!(all["backend"].output, 1);
+        assert_eq!(all["qa"].output, 2);
+        assert_eq!(all["docs"].output, 3);
+        assert_eq!(all.len(), 3);
+    }
+
+    #[test]
+    fn cache_and_speed_have_their_own_prices() {
+        let m = |usage: serde_json::Value| claude_usage(&serde_json::json!({ "model": "claude-sonnet-5-5", "usage": usage })).cost_usd;
+        let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} is not {b}");
+        close(m(serde_json::json!({ "cache_read_input_tokens": 1_000_000 })), 0.10);
+        close(m(serde_json::json!({ "cache_creation_input_tokens": 1_000_000 })), 2.50);
+        close(m(serde_json::json!({
+            "cache_creation_input_tokens": 1_000_000,
+            "cache_creation": { "ephemeral_5m_input_tokens": 400_000, "ephemeral_1h_input_tokens": 600_000 }
+        })), 3.40);
+        close(m(serde_json::json!({ "output_tokens": 1_000_000, "speed": "fast" })), 20.0);
+        close(m(serde_json::json!({ "server_tool_use": { "web_search_requests": 3 } })), 0.03);
+    }
+
+    #[test]
+    fn codex_totals_are_priced_by_the_model_in_use() {
+        let (h, ws) = home("codex");
+        let model = |m: &str| serde_json::json!({ "type": "turn_context", "payload": { "model": m } }).to_string();
+        let total = |i: i64, c: i64, o: i64| serde_json::json!({ "type": "event_msg", "payload": { "type": "token_count", "info": {
+            "total_token_usage": { "input_tokens": i, "cached_input_tokens": c, "output_tokens": o } } } }).to_string();
+        let meta = |cwd: String| serde_json::json!({ "timestamp": "2026-12-01T10:00:00Z", "type": "session_meta", "payload": { "cwd": cwd } }).to_string();
+        let lines = [
+            meta(format!("{}/.usta/worktrees/qa", ws.display())),
+            model("gpt-6.2-sol"), total(1000, 600, 100), total(1000, 600, 100),
+            model("gpt-6.3-astra"), total(1500, 600, 200),
+        ];
+        write(h.join(".codex/sessions/2026/12/01/rollout-1.jsonl"), &lines);
+        // Another project, whose name begins the same.
+        write(h.join(".codex/sessions/2026/12/01/rollout-2.jsonl"), &[meta(format!("{}-two", ws.display())), total(9, 0, 9)]);
+        let all = compute(&h, ws.to_str().unwrap(), &[]);
+        assert_eq!(all.len(), 1);
+        let u = &all["qa"];
+        assert_eq!((u.input, u.cache_read, u.output), (900, 600, 200));
+        let want = (400.0 * 2.0 + 600.0 * 0.10 + 100.0 * 10.0 + 500.0 * 8.0 + 100.0 * 40.0) / 1e6;
+        assert!((u.cost_usd - want).abs() < 1e-9);
+    }
 
     #[test]
     fn iso_parse_roundtrip() {
@@ -274,10 +418,7 @@ mod tests {
 
     #[test]
     fn attribution_picks_nearest_open_window() {
-        let terms = vec![
-            TermWindow { role: "frontend".into(), created_ms: 1_000, closed_ms: Some(50_000) },
-            TermWindow { role: "backend".into(), created_ms: 30_000, closed_ms: None },
-        ];
+        let terms = vec![term("frontend", 1_000, Some(50_000)), term("backend", 30_000, None)];
         assert_eq!(attribute(2_000, &terms).unwrap(), "frontend");
         assert_eq!(attribute(31_000, &terms).unwrap(), "backend");
         assert_eq!(attribute(500_000, &terms).unwrap(), "backend"); // only open window

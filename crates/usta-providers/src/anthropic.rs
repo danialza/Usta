@@ -144,7 +144,7 @@ async fn post_with_retry(
         update_rate_from_headers(resp.headers());
         if st.is_success() { return Ok(resp); }
         let code = st.as_u16();
-        let retriable = matches!(code, 429 | 500 | 502 | 503 | 504);
+        let retriable = matches!(code, 429 | 500 | 502 | 503 | 504 | 529);
         let text = resp.text().await.unwrap_or_default();
         if !retriable || attempt == 3 {
             anyhow::bail!("anthropic {st}: {text}");
@@ -178,6 +178,10 @@ impl AnthropicProvider {
         Self { api_key, base_url, http }
     }
 }
+
+/// Current models think before they answer, and that counts towards the limit:
+/// a tight one would end the turn before the first word.
+fn room(asked: Option<u32>) -> u32 { asked.unwrap_or(0).max(16_000) }
 
 #[derive(Serialize)]
 struct ApiReq<'a> {
@@ -286,23 +290,20 @@ impl Provider for AnthropicProvider {
     fn name(&self) -> &'static str { "anthropic" }
 
     fn default_models(&self) -> Vec<String> {
-        vec![
-            "claude-opus-4-7".into(),
-            "claude-sonnet-4-6".into(),
-            "claude-haiku-4-5-20251001".into(),
-        ]
+        crate::models::offered("anthropic")
     }
 
     async fn available(&self) -> bool { self.api_key.is_some() }
 
-    async fn chat(&self, req: ChatRequest) -> anyhow::Result<ChatStream> {
+    async fn chat(&self, mut req: ChatRequest) -> anyhow::Result<ChatStream> {
+        req.model = crate::models::current(&req.model);
         let key = self.api_key.clone().ok_or_else(|| {
             anyhow::anyhow!("ANTHROPIC_API_KEY not set")
         })?;
         let url = format!("{}/v1/messages", self.base_url);
         let body = ApiReq {
             model: &req.model,
-            max_tokens: req.max_tokens.unwrap_or(1024),
+            max_tokens: room(req.max_tokens),
             stream: true,
             system: req.system.as_deref(),
             messages: req.messages.iter().map(|m| ApiMsg {
@@ -318,11 +319,12 @@ impl Provider for AnthropicProvider {
         let stream = try_stream! {
             let mut byte_stream = resp.bytes_stream();
             let mut buf = String::new();
+            let mut text = crate::Utf8::default();
             let mut stop_reason = String::new();
 
             while let Some(chunk) = byte_stream.next().await {
                 let chunk = chunk?;
-                buf.push_str(&String::from_utf8_lossy(&chunk));
+                buf.push_str(&text.push(&chunk));
 
                 // SSE messages separated by blank lines.
                 while let Some(idx) = buf.find("\n\n") {
@@ -368,16 +370,17 @@ impl Provider for AnthropicProvider {
 
     async fn chat_agentic(
         &self,
-        req: ChatRequest,
+        mut req: ChatRequest,
         tools: Vec<ToolSpec>,
         exec: ToolExec,
     ) -> anyhow::Result<AgentStream> {
+        req.model = crate::models::current(&req.model);
         let key = self.api_key.clone().ok_or_else(|| anyhow::anyhow!("ANTHROPIC_API_KEY not set"))?;
         let url = format!("{}/v1/messages", self.base_url);
         let http = self.http.clone();
         let model = req.model.clone();
         let system = req.system.clone();
-        let max_tokens = req.max_tokens.unwrap_or(2048);
+        let max_tokens = room(req.max_tokens);
 
         // Conversation history as raw JSON content blocks.
         let mut messages: Vec<serde_json::Value> = req
@@ -412,15 +415,16 @@ impl Provider for AnthropicProvider {
                 // SSE accumulation for this turn.
                 // index -> (kind, text_or_json, id, name)
                 #[derive(Default, Clone)]
-                struct Blk { kind: String, text: String, json: String, id: String, name: String }
+                struct Blk { kind: String, text: String, json: String, id: String, name: String, start: serde_json::Value, signature: String }
                 let mut blocks: std::collections::BTreeMap<i64, Blk> = std::collections::BTreeMap::new();
                 let mut stop_reason = String::from("end_turn");
 
                 let mut byte_stream = resp.bytes_stream();
                 let mut buf = String::new();
+                let mut text = crate::Utf8::default();
                 'sse: while let Some(chunk) = byte_stream.next().await {
                     let chunk = chunk?;
-                    buf.push_str(&String::from_utf8_lossy(&chunk));
+                    buf.push_str(&text.push(&chunk));
                     while let Some(idx) = buf.find("\n\n") {
                         let raw = buf[..idx].to_string();
                         buf.drain(..idx + 2);
@@ -440,6 +444,7 @@ impl Provider for AnthropicProvider {
                                 let cb = &ev["content_block"];
                                 let mut b = Blk::default();
                                 b.kind = cb["type"].as_str().unwrap_or("").to_string();
+                                b.start = cb.clone();
                                 if b.kind == "tool_use" {
                                     b.id = cb["id"].as_str().unwrap_or("").to_string();
                                     b.name = cb["name"].as_str().unwrap_or("").to_string();
@@ -455,6 +460,12 @@ impl Provider for AnthropicProvider {
                                             yield AgentDelta::Text(t.to_string());
                                             blocks.entry(i).or_default().text.push_str(t);
                                         }
+                                    }
+                                    Some("thinking_delta") => {
+                                        blocks.entry(i).or_default().text.push_str(d["thinking"].as_str().unwrap_or(""));
+                                    }
+                                    Some("signature_delta") => {
+                                        blocks.entry(i).or_default().signature.push_str(d["signature"].as_str().unwrap_or(""));
                                     }
                                     Some("input_json_delta") => {
                                         if let Some(p) = d["partial_json"].as_str() {
@@ -481,6 +492,11 @@ impl Provider for AnthropicProvider {
                 for (_, b) in &blocks {
                     if b.kind == "text" {
                         content.push(json!({ "type": "text", "text": b.text }));
+                    } else if b.kind == "thinking" {
+                        // Goes back as it came, so it can pick up its thought.
+                        content.push(json!({ "type": "thinking", "thinking": b.text, "signature": b.signature }));
+                    } else if b.kind == "redacted_thinking" {
+                        content.push(b.start.clone());
                     } else if b.kind == "tool_use" {
                         let input: serde_json::Value = if b.json.trim().is_empty() {
                             json!({})

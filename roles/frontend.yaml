@@ -2,7 +2,7 @@ name: frontend
 emoji: "🎨"
 description: Senior frontend engineer specialized in modern web UIs.
 default_provider: anthropic
-default_model: claude-sonnet-4-6
+default_model: claude-sonnet-5-5
 allowed_tools:
   - shell
   - fs_read

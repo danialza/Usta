@@ -2,6 +2,15 @@ import SwiftUI
 import UstaProto
 import UserNotifications
 
+extension Usta_V1_Role {
+    /// What has to be there before this role can begin. The one who writes the
+    /// plan opens the project: QA's report comes back to them, but waiting for
+    /// it first would leave the whole team waiting in a circle.
+    var waitsFor: [String] {
+        handoffPublishes.contains("kickoff.plan.ready") ? [] : handoffSubscribes
+    }
+}
+
 /// Live workspace state derived from event bus + roles. Single source of truth
 /// for "which role is ready, working, or done" — used by AssistantsGrid (step
 /// badge color) and ActivityFeed (next-ready banner, fan-out hints).
@@ -11,6 +20,8 @@ final class WorkspaceBus: ObservableObject {
     let notes = NotificationCenter()
     /// What the project's files want to run and the user has not allowed yet.
     @Published var review: [Usta_V1_TeamReviewItem] = []
+    /// A ready-made team picked before the project was opened.
+    @Published var offeredTeam: String? = nil
     @Published var events: [Usta_V1_Event] = []
     @Published var roles: [Usta_V1_Role] = []
     /// Event ids newly observed since last poll (UI highlights them).
@@ -147,8 +158,8 @@ final class WorkspaceBus: ObservableObject {
                 && r.handoffPublishes.contains { Self.topicMatches($0, in: mine) }
             if pubsDone { out[r.name] = .done; continue }
             if working.contains(r.name) { out[r.name] = .working; continue }
-            let subsMet = r.handoffSubscribes.isEmpty
-                || r.handoffSubscribes.allSatisfy { Self.topicMatches($0, in: allTopics) }
+            let subsMet = r.waitsFor.isEmpty
+                || r.waitsFor.allSatisfy { Self.topicMatches($0, in: allTopics) }
             out[r.name] = subsMet ? .ready : .pending
         }
         stateCache.states = out
@@ -205,7 +216,7 @@ final class WorkspaceBus: ObservableObject {
         var t = 1
         while !remaining.isEmpty {
             let ready = remaining.filter { r in
-                r.handoffSubscribes.allSatisfy { topic in
+                r.waitsFor.allSatisfy { topic in
                     (producers[topic] ?? []).allSatisfy { p in p == r.name || tier[p] != nil }
                 }
             }
@@ -265,7 +276,7 @@ final class WorkspaceBus: ObservableObject {
                r.handoffPublishes.contains(where: { mineRecent.contains($0) }) {
                 return false
             }
-            for sub in r.handoffSubscribes {
+            for sub in r.waitsFor {
                 if subSatisfied(sub) { continue }
                 if hasProducer(sub) { return false }   // real upstream still pending
                 // orphan sub → ignore
@@ -276,7 +287,7 @@ final class WorkspaceBus: ObservableObject {
             let pubs = Set(r.handoffPublishes)
             return roles.filter { pendingNames.contains($0.name) }
                 .reduce(0) { n, p in
-                    n + (p.handoffSubscribes.contains(where: { pubs.contains($0) }) ? 1 : 0)
+                    n + (p.waitsFor.contains(where: { pubs.contains($0) }) ? 1 : 0)
                 }
         }
         let starterPool = roles.filter { effectivelyReady($0) }
@@ -297,7 +308,7 @@ final class WorkspaceBus: ObservableObject {
                 let pubs = Set(roles.first(where: { $0.name == firstPlanned })?.handoffPublishes ?? [])
                 let deps = roles.filter { pendingNames2.contains($0.name) }
                     .reduce(0) { n, p in
-                        n + (p.handoffSubscribes.contains(where: { pubs.contains($0) }) ? 1 : 0)
+                        n + (p.waitsFor.contains(where: { pubs.contains($0) }) ? 1 : 0)
                     }
                 return (firstPlanned, deps, false)
             }
@@ -311,7 +322,7 @@ final class WorkspaceBus: ObservableObject {
             let xPubs = Set(x.handoffPublishes)
             var n = 0
             for other in pending where other.name != x.name {
-                for s in other.handoffSubscribes {
+                for s in other.waitsFor {
                     if xPubs.contains(s)
                         || xPubs.contains(where: { Self.topicMatches(s, in: [$0]) }) {
                         n += 1
@@ -359,7 +370,7 @@ final class WorkspaceBus: ObservableObject {
     func missingFor(_ name: String) -> [(topic: String, from: String)] {
         guard let r = roles.first(where: { $0.name == name }) else { return [] }
         let published = Set(events.map { $0.topic })
-        return r.handoffSubscribes
+        return r.waitsFor
             .filter { !Self.topicMatches($0, in: published) }
             .map { topic in
                 // Find producer with fuzzy match too.

@@ -37,7 +37,7 @@ struct AssistantsGrid: View {
         var upstream: [String: Set<String>] = [:]
         for r in roles {
             var deps: Set<String> = []
-            for t in r.handoffSubscribes {
+            for t in r.waitsFor {
                 if let pubs = producers[t] {
                     for p in pubs where p != r.name { deps.insert(p) }
                 }
@@ -211,7 +211,7 @@ struct AssistantsGrid: View {
             Image(systemName: "person.3.sequence").font(.system(size: 38))
                 .foregroundStyle(UstaTheme.dim2)
             Text("No assistants yet.").foregroundStyle(UstaTheme.dim)
-            Text("Run Apply Team to let the PM build a project team.")
+            Text("Apply Team plans one for this project. Ready-made Teams… in the share menu has them at once.")
                 .font(.caption).foregroundStyle(UstaTheme.dim2)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

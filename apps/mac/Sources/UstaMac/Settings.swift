@@ -208,6 +208,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Settings").font(.title2.bold())
 
+                InstalledToolsBox()
                 daemonBox
                 if legacyKeysPresent { legacyImportBox }
                 if !settings.keysSaved {
@@ -366,6 +367,8 @@ struct SettingsView: View {
     private var anthropicBox: some View {
         GroupBox("Anthropic") {
             VStack(alignment: .leading, spacing: 6) {
+                Text("Optional: with Claude Code installed, Usta plans and works on your Claude plan.")
+                    .font(.caption2).foregroundStyle(.secondary)
                 Text("ANTHROPIC_API_KEY").font(.caption).foregroundStyle(.secondary)
                 SecureField("sk-ant-…", text: $settings.anthropicKey).textFieldStyle(.roundedBorder)
                 Text("console.anthropic.com → API keys").font(.caption2).foregroundStyle(.tertiary)

@@ -116,20 +116,13 @@ impl Provider for OpenAiProvider {
     fn name(&self) -> &'static str { "openai" }
 
     fn default_models(&self) -> Vec<String> {
-        vec![
-            "gpt-4o".into(),
-            "gpt-4o-mini".into(),
-            "gpt-4.1".into(),
-            "gpt-4.1-mini".into(),
-            "gpt-4.1-nano".into(),
-            "o4-mini".into(),
-            "o3-mini".into(),
-        ]
+        crate::models::offered("openai")
     }
 
     async fn available(&self) -> bool { self.api_key.is_some() }
 
-    async fn chat(&self, req: ChatRequest) -> anyhow::Result<ChatStream> {
+    async fn chat(&self, mut req: ChatRequest) -> anyhow::Result<ChatStream> {
+        req.model = crate::models::current(&req.model);
         let key = self.api_key.clone().ok_or_else(|| anyhow::anyhow!("OPENAI_API_KEY not set"))?;
         let url = format!("{}/v1/chat/completions", self.base_url);
         let mut body = json!({
@@ -146,9 +139,10 @@ impl Provider for OpenAiProvider {
         let stream = try_stream! {
             let mut bytes = resp.bytes_stream();
             let mut buf = String::new();
+            let mut text = crate::Utf8::default();
             while let Some(chunk) = bytes.next().await {
                 let chunk = chunk?;
-                buf.push_str(&String::from_utf8_lossy(&chunk));
+                buf.push_str(&text.push(&chunk));
                 while let Some(idx) = buf.find('\n') {
                     let line = buf[..idx].to_string();
                     buf.drain(..idx + 1);
@@ -173,10 +167,11 @@ impl Provider for OpenAiProvider {
 
     async fn chat_agentic(
         &self,
-        req: ChatRequest,
+        mut req: ChatRequest,
         tools: Vec<ToolSpec>,
         exec: ToolExec,
     ) -> anyhow::Result<AgentStream> {
+        req.model = crate::models::current(&req.model);
         let key = self.api_key.clone().ok_or_else(|| anyhow::anyhow!("OPENAI_API_KEY not set"))?;
         let url = format!("{}/v1/chat/completions", self.base_url);
         let http = self.http.clone();
@@ -198,7 +193,11 @@ impl Provider for OpenAiProvider {
             let max_turns = 20;
             for _turn in 0..max_turns {
                 let mut body = json!({ "model": req.model, "messages": messages });
-                if !tool_defs.is_empty() { body["tools"] = json!(tool_defs); }
+                if !tool_defs.is_empty() {
+                    body["tools"] = json!(tool_defs);
+                    // Luna takes tools on this endpoint only without reasoning.
+                    if req.model.contains("luna") { body["reasoning_effort"] = json!("none"); }
+                }
 
                 let resp = post_with_retry(&http, &url, &key, &body).await?;
                 let bytes = resp.bytes().await?;

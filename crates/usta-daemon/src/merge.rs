@@ -4,16 +4,16 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
-fn git(dir: &Path, args: &[&str]) -> std::io::Result<Output> {
+pub fn git(dir: &Path, args: &[&str]) -> std::io::Result<Output> {
     Command::new("git").arg("-C").arg(dir).args(args).output()
 }
 
-fn text(o: &Output) -> String {
+pub fn text(o: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
 }
 
 /// Something the user started in this checkout and has not finished.
-fn unfinished(dir: &Path) -> Option<&'static str> {
+pub fn unfinished(dir: &Path) -> Option<&'static str> {
     [
         ("MERGE_HEAD", "merge"),
         ("rebase-merge", "rebase"),
@@ -34,7 +34,7 @@ fn unfinished(dir: &Path) -> Option<&'static str> {
 
 /// Commit what the role left in its worktree, minus the setup files Usta
 /// itself put there: those would collide with the same files in the project.
-fn commit_pending(wt: &Path, role: &str) -> Result<(), String> {
+pub fn commit_pending(wt: &Path, role: &str, message: &str) -> Result<(), String> {
     let run = |args: &[&str]| match git(wt, args) {
         Ok(o) if o.status.success() => Ok(o),
         Ok(o) => Err(text(&o)),
@@ -46,7 +46,7 @@ fn commit_pending(wt: &Path, role: &str) -> Result<(), String> {
     run(&["add", "-A"])?;
     let added = run(&[
         "diff", "--cached", "--name-only", "--diff-filter=A", "-z", "--",
-        ".mcp.json", ".claude/settings.local.json", ".usta/codex-mcp-*.sh",
+        ".mcp.json", ".claude/settings.local.json", ".usta/codex-mcp-*.sh", ".usta/agents/*",
     ])?;
     for f in String::from_utf8_lossy(&added.stdout).split('\0').filter(|f| !f.is_empty()) {
         run(&["reset", "-q", "--", f])?;
@@ -55,7 +55,7 @@ fn commit_pending(wt: &Path, role: &str) -> Result<(), String> {
     if git(wt, &["diff", "--cached", "--quiet"]).map(|o| o.status.success()).unwrap_or(true) {
         return Ok(());
     }
-    run(&["commit", "-m", &format!("wip(@{role}): auto-commit before merge")]).map(|_| ())
+    run(&["commit", "-m", message]).map(|_| ())
 }
 
 /// Merge `usta/<role>` into the branch checked out in `ws`. `role` must
@@ -68,7 +68,7 @@ pub fn merge_role(ws: &Path, role: &str) -> (bool, String) {
     }
     let wt = ws.join(".usta/worktrees").join(role);
     if wt.join(".git").exists() {
-        if let Err(e) = commit_pending(&wt, role) {
+        if let Err(e) = commit_pending(&wt, role, &format!("wip(@{role}): auto-commit before merge")) {
             return (false, format!("Could not save @{role}'s latest work, so nothing was merged.\n{e}"));
         }
     }

@@ -6,7 +6,9 @@ A `.ustateam.yaml` file bundles a whole team: every role's system prompt, handof
 
 ## Use a template
 
-In Usta: workspace toolbar → **share icon → Import Team…** → pick the file → *Replace* or *Merge*.
+These come with the app: pick **Use a Ready-made Team** on the welcome screen, or **Ready-made Teams…** in the share menu of an open project.
+
+For one from a file: workspace toolbar → **share icon → Import Team…** → pick the file → *Replace* or *Merge*.
 
 ## Share yours
 

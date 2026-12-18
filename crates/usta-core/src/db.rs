@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS terminals (
     created_unix_ms INTEGER NOT NULL,
     closed_unix_ms  INTEGER,
     role            TEXT NOT NULL DEFAULT '',
+    session_id      TEXT NOT NULL DEFAULT '',  -- the CLI's own session, to resume it
     FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
 );
 
@@ -160,6 +161,8 @@ pub struct TerminalRow {
     pub created_unix_ms: i64,
     pub closed_unix_ms: Option<i64>,
     pub role: String,
+    /// The Claude Code session running in it. Empty for other CLIs.
+    pub session_id: String,
 }
 
 impl Db {
@@ -196,6 +199,10 @@ impl Db {
         // Migration: add role to pre-existing terminals tables.
         let _ = conn.execute(
             "ALTER TABLE terminals ADD COLUMN role TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE terminals ADD COLUMN session_id TEXT NOT NULL DEFAULT ''",
             [],
         );
         // Migration: add files_changed to pre-existing events tables.
@@ -261,8 +268,8 @@ impl Db {
 
     pub fn insert_terminal(&self, t: &TerminalRow) -> rusqlite::Result<()> {
         self.conn.lock().unwrap().execute(
-            "INSERT INTO terminals (id, workspace_id, shell, cwd, created_unix_ms, closed_unix_ms, role)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO terminals (id, workspace_id, shell, cwd, created_unix_ms, closed_unix_ms, role, session_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 t.id,
                 t.workspace_id,
@@ -270,7 +277,8 @@ impl Db {
                 t.cwd,
                 t.created_unix_ms,
                 t.closed_unix_ms,
-                t.role
+                t.role,
+                t.session_id
             ],
         )?;
         Ok(())
@@ -314,12 +322,12 @@ impl Db {
         let conn = self.conn.lock().unwrap();
         let (sql, ws): (&str, Option<String>) = match workspace_id {
             Some(w) => (
-                "SELECT id, workspace_id, shell, cwd, created_unix_ms, closed_unix_ms, role
+                "SELECT id, workspace_id, shell, cwd, created_unix_ms, closed_unix_ms, role, session_id
                  FROM terminals WHERE workspace_id = ?1 ORDER BY created_unix_ms DESC",
                 Some(w.to_string()),
             ),
             None => (
-                "SELECT id, workspace_id, shell, cwd, created_unix_ms, closed_unix_ms, role
+                "SELECT id, workspace_id, shell, cwd, created_unix_ms, closed_unix_ms, role, session_id
                  FROM terminals ORDER BY created_unix_ms DESC",
                 None,
             ),
@@ -334,6 +342,7 @@ impl Db {
                 created_unix_ms: r.get(4)?,
                 closed_unix_ms: r.get(5)?,
                 role: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                session_id: r.get(7)?,
             })
         };
         let rows = if let Some(w) = ws {
@@ -456,9 +465,9 @@ impl Db {
             "SELECT agent_role, role, content, created_unix_ms
              FROM chat_messages
              WHERE workspace_id = ?1 AND agent_role = ?2
-             ORDER BY id ASC LIMIT ?3",
+             ORDER BY id DESC LIMIT ?3",
         )?;
-        let rows = stmt
+        let mut rows = stmt
             .query_map(params![workspace_id, agent_role, limit as i64], |r| {
                 Ok(ChatMsgRow {
                     agent_role: r.get(0)?,
@@ -468,6 +477,7 @@ impl Db {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        rows.reverse(); // the latest ones, oldest first
         Ok(rows)
     }
 
@@ -482,20 +492,54 @@ impl Db {
         Ok(())
     }
 
-    /// Concatenated pty output for a terminal, capped to last `max_bytes`.
+    /// The last `max_bytes` of a terminal's pty output.
     pub fn read_term_log(&self, terminal_id: &str, max_bytes: usize) -> rusqlite::Result<Vec<u8>> {
+        self.read_term_log_since(terminal_id, 0, max_bytes)
+    }
+
+    /// The same, leaving out what was written before `since_ms`.
+    pub fn read_term_log_since(&self, terminal_id: &str, since_ms: i64, max_bytes: usize) -> rusqlite::Result<Vec<u8>> {
         let conn = self.conn.lock().unwrap();
+        // From the end, so a long log costs no more than its tail.
         let mut stmt = conn.prepare(
-            "SELECT data FROM term_log WHERE terminal_id = ?1 ORDER BY id ASC",
+            "SELECT data FROM term_log WHERE terminal_id = ?1 AND created_unix_ms >= ?2 ORDER BY id DESC",
         )?;
-        let rows = stmt.query_map(params![terminal_id], |r| r.get::<_, Vec<u8>>(0))?;
-        let mut all: Vec<u8> = Vec::new();
-        for row in rows { all.extend_from_slice(&row?); }
-        if all.len() > max_bytes {
-            let drop_n = all.len() - max_bytes;
-            all.drain(..drop_n);
+        let mut rows = stmt.query(params![terminal_id, since_ms])?;
+        let (mut parts, mut len) = (Vec::<Vec<u8>>::new(), 0);
+        while len < max_bytes {
+            let Some(row) = rows.next()? else { break };
+            let data: Vec<u8> = row.get(0)?;
+            len += data.len();
+            parts.push(data);
         }
+        parts.reverse();
+        let mut all = parts.concat();
+        all.drain(..all.len().saturating_sub(max_bytes));
         Ok(all)
+    }
+
+    /// Drop output nothing shows any more: all but each role's latest terminal.
+    pub fn prune_term_logs(&self) -> rusqlite::Result<usize> {
+        self.conn.lock().unwrap().execute(
+            "DELETE FROM term_log WHERE terminal_id IN (
+                SELECT t.id FROM terminals t WHERE t.closed_unix_ms IS NOT NULL AND (
+                    t.role = '' OR EXISTS (
+                        SELECT 1 FROM terminals n WHERE n.workspace_id = t.workspace_id
+                            AND n.role = t.role AND n.created_unix_ms > t.created_unix_ms)))",
+            [],
+        )
+    }
+
+    /// Keep only about the last `keep_bytes` of a terminal's output.
+    pub fn trim_term_log(&self, terminal_id: &str, keep_bytes: usize) -> rusqlite::Result<usize> {
+        self.conn.lock().unwrap().execute(
+            "DELETE FROM term_log WHERE terminal_id = ?1 AND id IN (
+                SELECT id FROM (
+                    SELECT id, SUM(LENGTH(data)) OVER (ORDER BY id DESC) - LENGTH(data) AS newer
+                    FROM term_log WHERE terminal_id = ?1)
+                WHERE newer >= ?2)",
+            params![terminal_id, keep_bytes as i64],
+        )
     }
 
     /// Last write timestamp for a terminal's pty log, or None if empty.
@@ -630,7 +674,7 @@ mod tests {
         db.insert_terminal(&TerminalRow {
             id: tid.clone(), workspace_id: ws.into(), shell: "zsh".into(),
             cwd: format!("/tmp/{ws}"), created_unix_ms: 10, closed_unix_ms: None,
-            role: role.into(),
+            role: role.into(), session_id: String::new(),
         }).unwrap();
         tid
     }
@@ -655,6 +699,32 @@ mod tests {
         // Cap keeps the tail.
         let capped = db.read_term_log(&tid, 5).unwrap();
         assert_eq!(capped, b"world");
+        assert_eq!(db.read_term_log(&tid, 7).unwrap(), b"o world");
+        assert_eq!(db.read_term_log_since(&tid, 2, 1024).unwrap(), b"world");
+        db.trim_term_log(&tid, 5).unwrap();
+        assert_eq!(db.read_term_log(&tid, 1024).unwrap(), b"world");
+    }
+
+    #[test]
+    fn old_terminal_logs_go_and_the_latest_stays() {
+        let db = tmp_db();
+        let first = seed_ws_and_term(&db, "ws", "backend");
+        let mut t = db.list_terminals(None).unwrap().remove(0);
+        (t.id, t.created_unix_ms) = ("t_second".into(), 20);
+        db.insert_terminal(&t).unwrap();
+        for id in [&first, &t.id] { db.append_term_log(id, b"x", 1).unwrap(); }
+        db.close_stale_terminals(30).unwrap();
+        assert_eq!(db.prune_term_logs().unwrap(), 1);
+        assert!(db.read_term_log(&first, 9).unwrap().is_empty());
+        assert_eq!(db.read_term_log("t_second", 9).unwrap(), b"x");
+    }
+
+    #[test]
+    fn history_shows_the_latest_messages() {
+        let db = tmp_db();
+        for i in 0..5 { db.insert_agent_msg("w", "qa", "user", &i.to_string(), i).unwrap(); }
+        let got: Vec<String> = db.list_agent_history("w", "qa", 2).unwrap().into_iter().map(|m| m.content).collect();
+        assert_eq!(got, ["3", "4"]);
     }
 
     #[test]
@@ -667,7 +737,7 @@ mod tests {
             db.insert_terminal(&TerminalRow {
                 id: format!("t_{t}"), workspace_id: "ws2".into(), shell: "zsh".into(),
                 cwd: "/tmp/ws2".into(), created_unix_ms: (i as i64) * 100,
-                closed_unix_ms: None, role: "frontend".into(),
+                closed_unix_ms: None, role: "frontend".into(), session_id: String::new(),
             }).unwrap();
         }
         let prev = db.previous_terminal_id("ws2", "frontend").unwrap();

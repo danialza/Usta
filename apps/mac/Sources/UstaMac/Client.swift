@@ -70,6 +70,9 @@ final class UstaClientModel: ObservableObject {
             self.daemonStartedMs = resp.startedUnixMs
             self.connected = true
             self.lastError = nil
+            // A restarted daemon may have new keys.
+            Self.cachedProviders = []
+            _ = await listProviders()
             await refreshWorkspaces()
         } catch {
             self.connected = false
@@ -87,15 +90,18 @@ final class UstaClientModel: ObservableObject {
         }
     }
 
-    func openWorkspace(path: String) async {
+    @discardableResult
+    func openWorkspace(path: String) async -> Usta_V1_Workspace? {
         if !connected { await connect() }
-        guard let stub else { return }
+        guard let stub else { return nil }
         do {
             let req = Usta_V1_OpenWorkspaceRequest.with { $0.path = path }
-            _ = try await stub.openWorkspace(req)
+            let ws = try await stub.openWorkspace(req)
             await refreshWorkspaces()
+            return ws
         } catch {
             self.lastError = "open: \(error)"
+            return nil
         }
     }
 
@@ -230,6 +236,7 @@ final class UstaClientModel: ObservableObject {
         do {
             let r = try await stub.listProviders(Usta_V1_Empty())
             Self.cachedProviders = r.items
+            ModelCatalog.update(r.items)
             return r.items
         } catch {
             self.lastError = "providers: \(error)"
@@ -425,7 +432,7 @@ final class UstaClientModel: ObservableObject {
 
     // --- New project ---
 
-    func proposeProject(idea: String, provider: String = "anthropic", model: String = "claude-sonnet-4-6", attachments: [UstaAttachment] = []) async -> Usta_V1_ProjectProposal? {
+    func proposeProject(idea: String, provider: String = "", model: String = "", attachments: [UstaAttachment] = []) async -> Usta_V1_ProjectProposal? {
         guard let stub else { return nil }
         do {
             let req = Usta_V1_ProposeProjectRequest.with {
@@ -442,8 +449,8 @@ final class UstaClientModel: ObservableObject {
     }
 
     func generateGrillQuestions(idea: String, proposal: Usta_V1_ProjectProposal,
-                                provider: String = "anthropic",
-                                model: String = "claude-haiku-4-5-20251001")
+                                provider: String = "",
+                                model: String = "")
         async -> [Usta_V1_GrillQuestion]
     {
         guard let stub else { return [] }
@@ -464,8 +471,8 @@ final class UstaClientModel: ObservableObject {
                         current: Usta_V1_ProjectProposal,
                         questions: [Usta_V1_GrillQuestion],
                         answers: [(String, String)],
-                        provider: String = "anthropic",
-                        model: String = "claude-sonnet-4-6")
+                        provider: String = "",
+                        model: String = "")
         async -> Usta_V1_ProjectProposal?
     {
         guard let stub else { return nil }
@@ -489,8 +496,8 @@ final class UstaClientModel: ObservableObject {
 
     func scaffoldProject(proposal: Usta_V1_ProjectProposal, parentDir: String,
                          idea: String = "",
-                         provider: String = "anthropic",
-                         model: String = "claude-haiku-4-5-20251001",
+                         provider: String = "",
+                         model: String = "",
                          attachments: [UstaAttachment] = [])
         async -> Usta_V1_ScaffoldProjectResponse?
     {
@@ -513,7 +520,7 @@ final class UstaClientModel: ObservableObject {
         }
     }
 
-    func applyTeam(workspaceID: String, provider: String = "anthropic", model: String = "claude-sonnet-4-6") async -> Usta_V1_ApplyTeamResponse? {
+    func applyTeam(workspaceID: String, provider: String = "", model: String = "") async -> Usta_V1_ApplyTeamResponse? {
         guard let stub else { return nil }
         do {
             let req = Usta_V1_ApplyTeamRequest.with {
@@ -565,8 +572,8 @@ final class UstaClientModel: ObservableObject {
     /// Orchestrate a new feature: PM picks affected roles + writes a task
     /// for each into role yamls. Returns plan summary + role list.
     func orchestrateFeature(workspaceID: String, featureText: String,
-                            provider: String = "anthropic",
-                            model: String = "claude-haiku-4-5-20251001",
+                            provider: String = "",
+                            model: String = "",
                             attachments: [UstaAttachment] = [])
                             async -> (summary: String, roles: [(name: String, task: String)])? {
         guard let stub else { return nil }
@@ -589,8 +596,8 @@ final class UstaClientModel: ObservableObject {
     /// Ask daemon to regenerate `kickoff` for one role based on current
     /// event log + role history. Returns the new kickoff string.
     func regenerateKickoff(workspaceID: String, roleName: String,
-                           provider: String = "anthropic",
-                           model: String = "claude-haiku-4-5-20251001") async -> String? {
+                           provider: String = "",
+                           model: String = "") async -> String? {
         guard let stub else { return nil }
         do {
             let req = Usta_V1_RegenerateKickoffRequest.with {

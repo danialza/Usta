@@ -104,9 +104,10 @@ enum Cmd {
     Analyze {
         #[arg(long, default_value = "")]
         workspace_id: String,
-        #[arg(short, long, default_value = "anthropic")]
+        /// Empty = whatever you have: an API key or your Claude plan.
+        #[arg(short, long, default_value = "")]
         provider: String,
-        #[arg(short, long, default_value = "claude-sonnet-4-6")]
+        #[arg(short, long, default_value = "")]
         model: String,
     },
 }
@@ -143,9 +144,10 @@ enum TeamCmd {
     Apply {
         #[arg(long, default_value = "")]
         workspace_id: String,
-        #[arg(short, long, default_value = "anthropic")]
+        /// Empty = whatever you have: an API key or your Claude plan.
+        #[arg(short, long, default_value = "")]
         provider: String,
-        #[arg(short, long, default_value = "claude-sonnet-4-6")]
+        #[arg(short, long, default_value = "")]
         model: String,
     },
     /// List workspace roles only (filtered).
@@ -494,7 +496,7 @@ async fn main() -> Result<()> {
         Cmd::Team { sub } => match sub {
             TeamCmd::Apply { workspace_id, provider, model } => {
                 let ws_id = resolve_ws(workspace_id)?;
-                eprintln!("{} analyzing + applying team ({} / {}) ...", "·".dimmed(), provider, model);
+                eprintln!("{} analyzing + applying team ...", "·".dimmed());
                 let r = client.apply_team(ApplyTeamRequest {
                     workspace_id: ws_id,
                     provider, model,
@@ -597,7 +599,7 @@ async fn main() -> Result<()> {
         },
         Cmd::Analyze { workspace_id, provider, model } => {
             let ws_id = resolve_ws(workspace_id)?;
-            eprintln!("{} analyzing with {} / {} ...", "·".dimmed(), provider, model);
+            eprintln!("{} analyzing ...", "·".dimmed());
             let r = client.analyze_workspace(AnalyzeRequest {
                 workspace_id: ws_id,
                 provider,

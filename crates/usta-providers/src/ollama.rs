@@ -105,9 +105,10 @@ impl Provider for OllamaProvider {
         let stream = try_stream! {
             let mut bytes = resp.bytes_stream();
             let mut buf = String::new();
+            let mut text = crate::Utf8::default();
             while let Some(chunk) = bytes.next().await {
                 let chunk = chunk?;
-                buf.push_str(&String::from_utf8_lossy(&chunk));
+                buf.push_str(&text.push(&chunk));
 
                 while let Some(idx) = buf.find('\n') {
                     let line = buf[..idx].to_string();
