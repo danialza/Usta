@@ -98,7 +98,7 @@
   .chip .k{font-size:11px;letter-spacing:1.5px;text-transform:uppercase;color:var(--dim);margin-bottom:6px}
   .chip .v{font-size:15px;font-weight:600;color:var(--ink)}
   /* terminal demo */
-  .term{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:20px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;color:var(--ink);line-height:1.7;margin-top:24px;overflow-x:auto}
+  .term{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:20px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;color:var(--ink);line-height:1.7;margin-top:24px;overflow-x:auto;white-space:pre}
   .term .c{color:var(--signal)} .term .p{color:var(--bad)} .term .v{color:var(--signal)} .term .m{color:var(--dim)}
   /* footer cta */
   .finalcta{padding:120px 0;text-align:center;position:relative;overflow:hidden}
@@ -311,14 +311,14 @@
       <div class="chip"><div class="k">Bridge</div><div class="v">MCP stdio</div></div>
       <div class="chip"><div class="k">License</div><div class="v">MIT</div></div>
     </div>
-    <div class="term">
-<span class="m"># 1. Download DMG → drag Usta.app to Applications
-# 2. Remove the macOS Gatekeeper warning:</span>
-<span class="c">$</span> xattr -dr com.apple.quarantine /Applications/<span class="v">Usta.app</span>
+    <div class="term"><span class="m"># Homebrew:</span>
+<span class="c">$</span> brew install --cask <span class="v">danialza/usta/usta</span>
 
-<span class="m"># 3. Launch:</span>
-<span class="c">$</span> open /Applications/<span class="v">Usta.app</span>
-    </div>
+<span class="m"># or download the DMG → drag Usta.app to Applications
+# (signed and notarised by Apple: it opens normally)
+
+# Launch:</span>
+<span class="c">$</span> open /Applications/<span class="v">Usta.app</span></div>
   </div>
 </section>
 
