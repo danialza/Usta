@@ -93,16 +93,10 @@ Then open **Usta** from Applications — done.
 
 **Manual**
 
-1. Grab the latest `Usta-macOS.dmg` from [Releases](https://github.com/danialza/Usta/releases) and drag **Usta.app** into **Applications**.
-2. v0.2.0 and older are not notarised by Apple, so run this once in Terminal (later versions open normally):
-   ```
-   xattr -dr com.apple.quarantine /Applications/Usta.app
-   ```
-3. Open **Usta**. The daemon spawns automatically.
+1. Grab the latest `Usta-macOS-vX.Y.Z.dmg` from [Releases](https://github.com/danialza/Usta/releases) and drag **Usta.app** into **Applications**.
+2. Open **Usta**. It is signed and notarised by Apple, so it opens normally. The daemon spawns automatically.
 
 **What you need:** at least one coding CLI. [Claude Code](https://claude.com/claude-code) with a Claude plan covers everything; Codex, Gemini CLI and Aider (with Ollama) work too. Settings → **On this Mac** shows what Usta found and how to install the rest.
-
-> This is how `main` works. **v0.2.0 and older** need an API key to plan a team.
 
 > 🕹 Just looking? Hit **“Watch the demo”** on the welcome screen — it replays a team run so you can see the orchestration before setting anything up.
 
@@ -122,7 +116,7 @@ Usta runs real coding CLIs in real terminals, with your user's rights. These are
 - **Quitting stops the agents.** Closing a terminal ends the agent in it and what it started. When you quit, Usta stops the rest, unless you choose to keep them running.
 - **API keys** are in one Keychain item. The daemon gets them as environment variables, and so do the terminals it opens: an agent can read them.
 
-> This describes the code on `main`. **v0.2.0 and older** don't have these limits: they start Codex without its sandbox, approve every MCP server of a project and keep API keys in a plain file (`~/Library/Application Support/usta/secrets.json`). The next version moves that file into the Keychain and deletes it.
+> If you used v0.2.0 or older, v0.3.0 moves your API keys from the old plain file into the Keychain and deletes the file the first time it reads them.
 
 ---
 
